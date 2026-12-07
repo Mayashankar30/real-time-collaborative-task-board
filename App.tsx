@@ -331,21 +331,70 @@ export default function App() {
 
   if (!token) return (
     <div className="auth-page">
-      <section className="auth-brand"><div className="brand-mark">o</div><span>orbit</span><p>Bring your team’s work into focus.</p><div className="auth-shapes"><i /><i /><i /></div></section>
-      <form className="auth-card" onSubmit={authenticate}>
-        <div className="eyebrow">{authMode === "login" ? "WELCOME BACK" : "GET STARTED"}</div>
-        <h1>{authMode === "login" ? "Sign in to Orbit" : "Create your account"}</h1>
-        <p className="muted">{authMode === "login" ? "Your team's next great idea is waiting." : "A clearer way to move work forward."}</p>
-        {authError && <div className="error-banner">{authError}</div>}
-        {authMode === "signup" && <label>Your name<input name="name" autoComplete="name" required maxLength={80} /></label>}
-        <label>Email address<input name="email" type="email" autoComplete="email" required /></label>
-        <label>Password<input name="password" type="password" autoComplete={authMode === "login" ? "current-password" : "new-password"} minLength={authMode === "login" ? 1 : 10} required /></label>
-        <button className="primary full" disabled={busy}>{busy ? "Please wait…" : authMode === "login" ? "Sign in" : "Create account"} <span>→</span></button>
-        <button className="text-button centered" type="button" onClick={() => { setAuthMode(authMode === "login" ? "signup" : "login"); setAuthError(""); }}>
-          {authMode === "login" ? "New to Orbit? Create an account" : "Already have an account? Sign in"}
+      <header className="landing-nav">
+        <button className="landing-brand" type="button" onClick={() => setAuthMode("signup")} aria-label="Orbit home">
+          <span className="landing-brand-mark">o</span>
+          <span>orbit</span>
         </button>
-        <div className="demo-creds"><strong>Demo account</strong><br />owner@orbit.demo · OrbitDemo123!</div>
-      </form>
+        <nav className="landing-links" aria-label="Primary navigation">
+          <button type="button" onClick={() => setAuthMode("signup")}>Features</button>
+          <button type="button" onClick={() => setAuthMode("signup")}>Solutions</button>
+          <button type="button" onClick={() => setAuthMode("signup")}>Plans</button>
+          <button type="button" onClick={() => setAuthMode("signup")}>Resources</button>
+        </nav>
+        <div className="landing-nav-actions">
+          <button className="landing-login" type="button" onClick={() => setAuthMode("login")}>Log in</button>
+          <button className="landing-start" type="button" onClick={() => setAuthMode("signup")}>Get Orbit for free</button>
+        </div>
+      </header>
+      <main className="landing-main">
+        <section className="landing-copy">
+          <div className="landing-kicker">CAPTURE. ORGANIZE. DELIVER.</div>
+          <h1>Move projects forward, one card at a time.</h1>
+          <p>Bring ideas, tasks, and teammates together in one beautifully simple workspace.</p>
+          <form className="landing-cta" onSubmit={authenticate}>
+            {authMode === "signup" && <input name="name" aria-label="Your name" autoComplete="name" placeholder="Your name" required maxLength={80} />}
+            <input name="email" type="email" aria-label="Email address" autoComplete="email" placeholder="Email address" required />
+            <input name="password" type="password" aria-label="Password" autoComplete={authMode === "login" ? "current-password" : "new-password"} placeholder={authMode === "login" ? "Password" : "Create a password"} minLength={authMode === "login" ? 1 : 10} required />
+            {authError && <div className="landing-error">{authError}</div>}
+            <button className="landing-submit" disabled={busy}>{busy ? "Please wait…" : authMode === "login" ? "Log in to Orbit" : "Sign up — it’s free"}</button>
+          </form>
+          <button className="landing-switch" type="button" onClick={() => { setAuthMode(authMode === "login" ? "signup" : "login"); setAuthError(""); }}>
+            {authMode === "login" ? "New to Orbit? Create a free account" : "Already have an account? Log in"}
+          </button>
+          <div className="landing-demo"><strong>Demo</strong> owner@orbit.demo · OrbitDemo123!</div>
+        </section>
+        <section className="landing-preview" aria-label="Orbit board preview">
+          <div className="preview-window">
+            <div className="preview-topbar">
+              <div className="preview-workspace"><span>O</span><strong>Orbit workspace</strong></div>
+              <div className="preview-actions"><i /><i /><b>AM</b></div>
+            </div>
+            <div className="preview-board">
+              <div className="preview-board-title"><strong>Website launch</strong><span>•••</span></div>
+              <div className="preview-columns">
+                {[
+                  { name: "To do", cards: ["Review landing page", "Plan social posts"] },
+                  { name: "In progress", cards: ["Build launch kit"] },
+                  { name: "Done", cards: ["Approve brand direction"] },
+                ].map((column, columnIndex) => (
+                  <div className="preview-column" key={column.name}>
+                    <div className="preview-column-title">{column.name}<span>{column.cards.length}</span></div>
+                    {column.cards.map((card, cardIndex) => (
+                      <article className="preview-card" key={card}>
+                        <div className={`preview-label preview-label-${(columnIndex + cardIndex) % 3}`} />
+                        <strong>{card}</strong>
+                        <div className="preview-card-meta"><span>☷ 2</span><span>◷ Dec 12</span><b>{columnIndex === 1 ? "TK" : "AM"}</b></div>
+                      </article>
+                    ))}
+                    <button type="button">＋ Add a card</button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
     </div>
   );
 
@@ -404,7 +453,17 @@ export default function App() {
           </div>
         </header>
         <section className="board-toolbar">
-          <div className="board-title"><h1>{board.name || "Your board"}</h1><span className="board-subtitle">A shared space to get great work done.</span></div>
+          <div className="board-heading-content">
+            <div className="board-title">
+              <div className="board-title-row"><span className="board-status-dot" /><h1>{board.name || "Your board"}</h1></div>
+              <span className="board-subtitle">A shared space to get great work done.</span>
+            </div>
+            <div className="board-metrics" aria-label="Board overview">
+              <div className="board-metric"><strong>{board.cards.filter(card => !card.archived).length}</strong><span>Active cards</span></div>
+              <div className="board-metric"><strong>{visibleLists.length}</strong><span>Lists</span></div>
+              <div className="board-metric"><strong>{board.members.length}</strong><span>Members</span></div>
+            </div>
+          </div>
           <div className="toolbar-right">
             <button className={`filter-select archive-toggle ${showArchivedLists ? "archive-active" : ""}`} onClick={() => setShowArchivedLists(value => !value)}>{showArchivedLists ? "Archived lists" : "Active lists"}</button>
             <select className="filter-select" aria-label="Filter cards" value={filter} onChange={event => setFilter(event.target.value)}>
