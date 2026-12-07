@@ -1,3 +1,8 @@
+<img width="1917" height="932" alt="Screenshot 2026-12-07 232748" src="https://github.com/user-attachments/assets/7300c114-fe57-482a-a7a0-1ffa09382e5a" />
+
+
+
+
 Here is the complete `README.md` ready to copy and paste directly (no extra formatting around the outer block, or use the copy button on the single block below):
 
 ```markdown
