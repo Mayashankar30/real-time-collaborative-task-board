@@ -1,16 +1,24 @@
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
+import { AuthInitializer, GuestOnlyRoute, ProtectedRoute } from './features/auth/auth-routes'
+import { LoginPage } from './pages/LoginPage'
+import { SignupPage } from './pages/SignupPage'
+import { HomePage } from './pages/HomePage'
+
 function App() {
   return (
-    <main className="flex min-h-screen items-center justify-center bg-slate-950 px-6 text-slate-100">
-      <section className="text-center">
-        <p className="text-sm font-semibold tracking-[0.3em] text-cyan-400 uppercase">SyncBoard</p>
-        <h1 className="mt-4 text-4xl font-semibold tracking-tight sm:text-5xl">
-          Project foundation ready
-        </h1>
-        <p className="mt-4 text-base text-slate-400">
-          The workspace is initialized for the next phase.
-        </p>
-      </section>
-    </main>
+    <BrowserRouter>
+      <AuthInitializer />
+      <Routes>
+        <Route element={<GuestOnlyRoute />}>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/signup" element={<SignupPage />} />
+        </Route>
+        <Route element={<ProtectedRoute />}>
+          <Route path="/" element={<HomePage />} />
+        </Route>
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </BrowserRouter>
   )
 }
 
