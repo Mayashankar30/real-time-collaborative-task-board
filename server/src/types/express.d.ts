@@ -10,6 +10,9 @@ declare global {
         ownerId: string
         role: WorkspaceRole
       }
+      boardAccess?: {
+        boardId: string
+      }
     }
   }
 }

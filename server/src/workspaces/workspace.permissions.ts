@@ -1,9 +1,26 @@
 import type { WorkspaceMemberRole, WorkspacePermission, WorkspaceRole } from './workspace.types.js'
 
 const rolePermissions: Record<WorkspaceRole, ReadonlySet<WorkspacePermission>> = {
-  Owner: new Set(['view', 'update', 'delete', 'invite', 'manageMembers']),
-  Admin: new Set(['view', 'update', 'invite', 'manageMembers']),
-  Member: new Set(['view']),
+  Owner: new Set([
+    'view',
+    'update',
+    'delete',
+    'invite',
+    'manageMembers',
+    'manageBoards',
+    'manageLists',
+    'manageCards',
+  ]),
+  Admin: new Set([
+    'view',
+    'update',
+    'invite',
+    'manageMembers',
+    'manageBoards',
+    'manageLists',
+    'manageCards',
+  ]),
+  Member: new Set(['view', 'manageCards']),
   Viewer: new Set(['view']),
 }
 

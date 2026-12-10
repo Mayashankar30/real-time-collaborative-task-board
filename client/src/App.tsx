@@ -4,6 +4,7 @@ import { LoginPage } from './pages/LoginPage'
 import { SignupPage } from './pages/SignupPage'
 import { HomePage } from './pages/HomePage'
 import { WorkspaceInvitationPage } from './pages/WorkspaceInvitationPage'
+import { BoardDetailPage, BoardsPage } from './pages/BoardsPage'
 
 function App() {
   return (
@@ -17,6 +18,8 @@ function App() {
         <Route element={<ProtectedRoute />}>
           <Route path="/" element={<HomePage />} />
           <Route path="/invitations/accept" element={<WorkspaceInvitationPage />} />
+          <Route path="/workspaces/:workspaceId/boards" element={<BoardsPage />} />
+          <Route path="/workspaces/:workspaceId/boards/:boardId" element={<BoardDetailPage />} />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

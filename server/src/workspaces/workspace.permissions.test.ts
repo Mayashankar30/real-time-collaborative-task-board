@@ -8,16 +8,25 @@ import {
 import { workspaceRoles, type WorkspacePermission } from './workspace.types.js'
 
 test('workspace permissions separate workspace-level actions by role', () => {
-  const permissions: WorkspacePermission[] = ['view', 'update', 'delete', 'invite', 'manageMembers']
+  const permissions: WorkspacePermission[] = [
+    'view',
+    'update',
+    'delete',
+    'invite',
+    'manageMembers',
+    'manageBoards',
+    'manageLists',
+    'manageCards',
+  ]
   assert.deepEqual(
     workspaceRoles.map((role) =>
       permissions.map((permission) => hasWorkspacePermission(role, permission)),
     ),
     [
-      [true, true, true, true, true],
-      [true, true, false, true, true],
-      [true, false, false, false, false],
-      [true, false, false, false, false],
+      [true, true, true, true, true, true, true, true],
+      [true, true, false, true, true, true, true, true],
+      [true, false, false, false, false, false, false, true],
+      [true, false, false, false, false, false, false, false],
     ],
   )
 })

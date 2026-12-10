@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "build": "tsc -p tsconfig.json",
-    "test": "tsx --test src/workspaces/workspace.permissions.test.ts src/workspaces/workspace.api.test.ts",
+    "test": "tsx --test --test-concurrency=1 src/workspaces/workspace.permissions.test.ts src/workspaces/workspace.api.test.ts src/boards/board.api.test.ts",
     "start": "node dist/server.js"
   },
   "dependencies": {

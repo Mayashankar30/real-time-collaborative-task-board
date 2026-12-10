@@ -494,6 +494,12 @@ export function HomePage() {
                     Your role: {activeWorkspace.role}
                   </span>
                 </div>
+                <Link
+                  to={`/workspaces/${activeWorkspace.id}/boards`}
+                  className="mt-6 inline-flex items-center gap-2 rounded-xl bg-cyan-400 px-4 py-2.5 text-sm font-semibold text-slate-950 transition hover:bg-cyan-300"
+                >
+                  Open boards <span aria-hidden="true">→</span>
+                </Link>
               </section>
 
               <section className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5 sm:p-7">
@@ -668,10 +674,16 @@ export function HomePage() {
               )}
 
               <section className="rounded-2xl border border-slate-800 bg-slate-900/40 px-5 py-8 text-center">
-                <p className="text-sm font-medium text-cyan-300">Workspace ready</p>
+                <p className="text-sm font-medium text-cyan-300">Plan work together</p>
                 <p className="mt-2 text-sm text-slate-400">
-                  Boards and task planning will be available in a later phase.
+                  Create boards, organize lists, and move cards through your team’s workflow.
                 </p>
+                <Link
+                  to={`/workspaces/${activeWorkspace.id}/boards`}
+                  className="mt-4 inline-flex text-sm font-medium text-cyan-300 hover:text-cyan-200"
+                >
+                  Browse workspace boards →
+                </Link>
               </section>
             </div>
           )}

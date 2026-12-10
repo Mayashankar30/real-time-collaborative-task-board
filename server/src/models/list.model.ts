@@ -6,6 +6,7 @@ const listSchema = new mongoose.Schema(
       type: String,
       required: true,
       trim: true,
+      maxlength: 100,
     },
     boardId: {
       type: mongoose.Schema.Types.ObjectId,
@@ -15,6 +16,11 @@ const listSchema = new mongoose.Schema(
     position: {
       type: Number,
       required: true,
+      min: 0,
+      default: 0,
+    },
+    nextCardPosition: {
+      type: Number,
       min: 0,
       default: 0,
     },

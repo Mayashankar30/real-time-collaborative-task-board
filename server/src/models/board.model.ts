@@ -6,6 +6,13 @@ const boardSchema = new mongoose.Schema(
       type: String,
       required: true,
       trim: true,
+      maxlength: 120,
+    },
+    description: {
+      type: String,
+      trim: true,
+      default: '',
+      maxlength: 1000,
     },
     workspaceId: {
       type: mongoose.Schema.Types.ObjectId,
@@ -20,6 +27,11 @@ const boardSchema = new mongoose.Schema(
     position: {
       type: Number,
       required: true,
+      min: 0,
+      default: 0,
+    },
+    nextListPosition: {
+      type: Number,
       min: 0,
       default: 0,
     },

@@ -3,6 +3,9 @@ import mongoose, { type Types } from 'mongoose'
 import { env } from '../config/env.js'
 import { ApiError } from '../errors/api-error.js'
 import { withMongoTransaction } from '../database/mongo.connection.js'
+import { Board } from '../models/board.model.js'
+import { Card } from '../models/card.model.js'
+import { List } from '../models/list.model.js'
 import { User } from '../models/user.model.js'
 import { WorkspaceMember } from '../models/workspace-member.model.js'
 import { Workspace } from '../models/workspace.model.js'
@@ -136,7 +139,7 @@ export async function updateWorkspace(
 
 export async function deleteWorkspace(workspaceId: string, ownerId: string): Promise<void> {
   await withMongoTransaction(async (session) => {
-    const workspace = await Workspace.findOneAndDelete({
+    const workspace = await Workspace.findOne({
       _id: workspaceId,
       ownerId,
     }).session(session)
@@ -145,7 +148,24 @@ export async function deleteWorkspace(workspaceId: string, ownerId: string): Pro
       throw new ApiError(404, 'Workspace not found.')
     }
 
+    const boards = await Board.find({ workspaceId }).select('_id').session(session).lean()
+    const boardIds = boards.map((board) => board._id)
+    const lists = boardIds.length
+      ? await List.find({ boardId: { $in: boardIds } })
+          .select('_id')
+          .session(session)
+          .lean()
+      : []
+    const listIds = lists.map((list) => list._id)
+    if (listIds.length) {
+      await Card.deleteMany({ listId: { $in: listIds } }, { session })
+    }
+    if (boardIds.length) {
+      await List.deleteMany({ boardId: { $in: boardIds } }, { session })
+      await Board.deleteMany({ workspaceId }, { session })
+    }
     await WorkspaceMember.deleteMany({ workspaceId }, { session })
+    await Workspace.deleteOne({ _id: workspaceId, ownerId }, { session })
   })
 }
 
@@ -446,19 +466,40 @@ export async function removeWorkspaceMember(
     throw new ApiError(403, 'The workspace Owner cannot be removed.')
   }
 
-  const member = await WorkspaceMember.findOne({
-    _id: memberId,
-    workspaceId,
-    status: 'active',
+  await withMongoTransaction(async (session) => {
+    const member = await WorkspaceMember.findOne({
+      _id: memberId,
+      workspaceId,
+      status: 'active',
+    }).session(session)
+
+    if (!member) {
+      throw new ApiError(404, 'Workspace member not found.')
+    }
+
+    if (!canManageMember(actorRole, member.role)) {
+      throw new ApiError(403, 'You do not have permission to remove this member.')
+    }
+
+    if (member.userId) {
+      const boards = await Board.find({ workspaceId }).select('_id').session(session).lean()
+      const boardIds = boards.map((board) => board._id)
+      const lists = boardIds.length
+        ? await List.find({ boardId: { $in: boardIds } })
+            .select('_id')
+            .session(session)
+            .lean()
+        : []
+      const listIds = lists.map((list) => list._id)
+      if (listIds.length) {
+        await Card.updateMany(
+          { listId: { $in: listIds }, assigneeId: member.userId },
+          { $set: { assigneeId: null } },
+          { session },
+        )
+      }
+    }
+
+    await member.deleteOne({ session })
   })
-
-  if (!member) {
-    throw new ApiError(404, 'Workspace member not found.')
-  }
-
-  if (!canManageMember(actorRole, member.role)) {
-    throw new ApiError(403, 'You do not have permission to remove this member.')
-  }
-
-  await member.deleteOne()
 }

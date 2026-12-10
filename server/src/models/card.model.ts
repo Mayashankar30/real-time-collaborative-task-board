@@ -10,6 +10,7 @@ const cardSchema = new mongoose.Schema(
     description: {
       type: String,
       default: '',
+      maxlength: 5000,
     },
     listId: {
       type: mongoose.Schema.Types.ObjectId,
@@ -20,6 +21,31 @@ const cardSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
       default: null,
+    },
+    dueDate: {
+      type: Date,
+      default: null,
+    },
+    priority: {
+      type: String,
+      enum: ['Low', 'Medium', 'High', 'Urgent'],
+      default: 'Medium',
+      required: true,
+    },
+    labels: {
+      type: [
+        {
+          type: String,
+          trim: true,
+          maxlength: 32,
+        },
+      ],
+      default: [],
+      validate: {
+        validator: (labels: string[]) =>
+          labels.length <= 20 && new Set(labels).size === labels.length,
+        message: 'A card can have at most 20 unique labels.',
+      },
     },
     createdBy: {
       type: mongoose.Schema.Types.ObjectId,

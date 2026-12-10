@@ -19,6 +19,11 @@ const workspaceSchema = new mongoose.Schema(
       ref: 'User',
       required: true,
     },
+    nextBoardPosition: {
+      type: Number,
+      min: 0,
+      default: 0,
+    },
   },
   { timestamps: true, strict: 'throw' },
 )

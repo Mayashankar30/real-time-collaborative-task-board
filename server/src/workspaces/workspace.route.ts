@@ -6,6 +6,7 @@ import {
 import { requireAuthentication } from '../middleware/auth.middleware.js'
 import { requireTrustedOrigin } from '../middleware/trusted-origin.middleware.js'
 import { sendWorkspaceInvitationEmail } from '../services/workspace-invitation-email.service.js'
+import { boardRouter } from '../boards/board.route.js'
 import type { WorkspaceInvitationMailer } from './workspace.types.js'
 import {
   changeWorkspaceMemberRoleController,
@@ -31,6 +32,7 @@ export function createWorkspaceRouter(
   router.post('/', requireTrustedOrigin, createWorkspaceController)
 
   router.use('/:workspaceId', loadWorkspaceAccess)
+  router.use('/:workspaceId/boards', boardRouter)
   router.get('/:workspaceId', getWorkspaceController)
   router.patch(
     '/:workspaceId',

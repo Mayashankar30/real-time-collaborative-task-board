@@ -1,8 +1,8 @@
 # SyncBoard
 
-SyncBoard is a collaborative task management platform. The current foundation
-includes cookie-based authentication and workspace management with role-based
-access control. Boards and task planning are planned for a later phase.
+SyncBoard is a collaborative task management platform with cookie-based
+authentication, workspace role-based access control, and collaborative boards
+for planning work.
 
 ## Requirements
 
@@ -49,7 +49,8 @@ shared/   Cross-workspace TypeScript contracts
 
 The server defines Mongoose schemas for users, workspaces, boards, lists, and
 cards. Relationships use MongoDB ObjectId references; email and common
-parent/position lookups have indexes. User records contain only `passwordHash`
+parent/position lookups have indexes. Workspace, board, and list position
+counters support ordered creation. User records contain only `passwordHash`
 (excluded from normal queries).
 
 `withMongoTransaction` provides a reusable transaction boundary for future
@@ -111,7 +112,46 @@ The Owner is stored on the workspace document and cannot be demoted or removed.
 Memberships and invitations use indexed ObjectId references in a separate
 collection rather than an unbounded array on the workspace document. Owner-only
 workspace deletion uses a MongoDB transaction to remove the workspace and its
-membership records atomically.
+membership records atomically. Removing a member also clears their card
+assignments within the same transaction.
+
+## Boards, lists, and cards
+
+Boards are scoped to a workspace; lists and cards are scoped through their
+parent board/list. Every board operation checks authentication and workspace
+membership, and nested IDs are verified against the same board. Deleting a
+board or list removes its child documents transactionally. List reordering,
+card reordering, and card moves update positions atomically. These operations
+require MongoDB transactions, so use Atlas or a local replica set.
+
+| Method   | Endpoint                                                           | Purpose                           |
+| -------- | ------------------------------------------------------------------ | --------------------------------- |
+| `GET`    | `/api/workspaces/:workspaceId/boards`                              | List workspace boards             |
+| `POST`   | `/api/workspaces/:workspaceId/boards`                              | Create a board                    |
+| `GET`    | `/api/workspaces/:workspaceId/boards/:boardId`                     | Get a board with lists and cards  |
+| `PATCH`  | `/api/workspaces/:workspaceId/boards/:boardId`                     | Update board title or description |
+| `DELETE` | `/api/workspaces/:workspaceId/boards/:boardId`                     | Delete board and child data       |
+| `POST`   | `/api/workspaces/:workspaceId/boards/:boardId/lists`               | Create a list                     |
+| `PATCH`  | `/api/workspaces/:workspaceId/boards/:boardId/lists/reorder`       | Reorder lists                     |
+| `PATCH`  | `/api/workspaces/:workspaceId/boards/:boardId/lists/:listId`       | Rename a list                     |
+| `DELETE` | `/api/workspaces/:workspaceId/boards/:boardId/lists/:listId`       | Delete a list and its cards       |
+| `POST`   | `/api/workspaces/:workspaceId/boards/:boardId/lists/:listId/cards` | Create a card                     |
+| `PATCH`  | `/api/workspaces/:workspaceId/boards/:boardId/cards/:cardId`       | Update card details               |
+| `PATCH`  | `/api/workspaces/:workspaceId/boards/:boardId/cards/:cardId/move`  | Move or reorder a card            |
+| `DELETE` | `/api/workspaces/:workspaceId/boards/:boardId/cards/:cardId`       | Delete a card                     |
+
+| Board action                              | Owner | Admin | Member | Viewer |
+| ----------------------------------------- | ----- | ----- | ------ | ------ |
+| View boards, lists, and cards             | Yes   | Yes   | Yes    | Yes    |
+| Create, update, and delete boards         | Yes   | Yes   | No     | No     |
+| Create, rename, delete, and reorder lists | Yes   | Yes   | No     | No     |
+| Create, update, move, and delete cards    | Yes   | Yes   | Yes    | No     |
+
+The board interface supports native drag-and-drop for list ordering and card
+movement. Failed reorders restore the prior board state and show an error.
+Card details include description, workspace-member assignee, due date, priority,
+and labels. Real-time synchronization, offline support, notifications, and
+activity history are not included.
 
 ### Invitation email configuration
 
@@ -124,17 +164,18 @@ pending invitation so the sender can retry.
 
 ## Tests
 
-Workspace API integration tests require a MongoDB replica set because workspace
-deletion uses transactions. Point `MONGODB_URI` at an isolated test database on
-a replica set, then run:
+Workspace and board API integration tests require a MongoDB replica set because
+deletion and ordering use transactions. Point `MONGODB_URI` at an isolated test
+database on a replica set, then run:
 
 ```powershell
 npm run test --workspace @syncboard/server
 ```
 
-The API tests cover workspace scoping, CRUD validation, invitation expiry and
-email matching, role changes, Owner protections, and member permissions. The
-role matrix also has isolated unit tests.
+The API tests cover workspace and board scoping, list/card CRUD and ordering,
+assignees, invitation expiry and email matching, role changes, Owner protections,
+and Viewer read-only access. Integration test files run sequentially because
+they share a test database and clean up their own fixtures.
 
 ### MongoDB Atlas
 
