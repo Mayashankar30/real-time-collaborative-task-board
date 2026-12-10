@@ -6,6 +6,13 @@ const workspaceSchema = new mongoose.Schema(
       type: String,
       required: true,
       trim: true,
+      maxlength: 100,
+    },
+    description: {
+      type: String,
+      trim: true,
+      default: '',
+      maxlength: 500,
     },
     ownerId: {
       type: mongoose.Schema.Types.ObjectId,

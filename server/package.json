@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "build": "tsc -p tsconfig.json",
+    "test": "tsx --test src/workspaces/workspace.permissions.test.ts src/workspaces/workspace.api.test.ts",
     "start": "node dist/server.js"
   },
   "dependencies": {
@@ -19,14 +20,18 @@
     "helmet": "^8.1.0",
     "jose": "^6.3.1",
     "mongoose": "^9.0.0",
+    "nodemailer": "^10.6.6",
     "zod": "^4.1.12"
   },
   "devDependencies": {
     "@types/bcrypt": "^6.0.0",
-    "@types/cors": "^2.8.19",
     "@types/cookie-parser": "^1.4.10",
+    "@types/cors": "^2.8.19",
     "@types/express": "^5.0.3",
     "@types/node": "^22.19.1",
+    "@types/nodemailer": "^8.0.2",
+    "@types/supertest": "^7.2.1",
+    "supertest": "^7.3.2",
     "tsx": "^4.20.6"
   }
 }

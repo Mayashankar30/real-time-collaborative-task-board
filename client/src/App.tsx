@@ -3,6 +3,7 @@ import { AuthInitializer, GuestOnlyRoute, ProtectedRoute } from './features/auth
 import { LoginPage } from './pages/LoginPage'
 import { SignupPage } from './pages/SignupPage'
 import { HomePage } from './pages/HomePage'
+import { WorkspaceInvitationPage } from './pages/WorkspaceInvitationPage'
 
 function App() {
   return (
@@ -15,6 +16,7 @@ function App() {
         </Route>
         <Route element={<ProtectedRoute />}>
           <Route path="/" element={<HomePage />} />
+          <Route path="/invitations/accept" element={<WorkspaceInvitationPage />} />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
