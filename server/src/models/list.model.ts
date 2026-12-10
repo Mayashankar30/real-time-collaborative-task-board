@@ -29,5 +29,6 @@ const listSchema = new mongoose.Schema(
 )
 
 listSchema.index({ boardId: 1, position: 1 }, { name: 'lists_board_position' })
+listSchema.index({ name: 'text' }, { name: 'lists_text_search' })
 
 export const List = mongoose.models.List ?? mongoose.model('List', listSchema)

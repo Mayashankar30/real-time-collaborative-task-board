@@ -16,6 +16,7 @@
     "dev:client": "npm --workspace @syncboard/client run dev",
     "dev:server": "npm --workspace @syncboard/server run dev",
     "build": "npm run build --workspaces --if-present",
+    "test:offline": "npm --workspace @syncboard/server run test:offline",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check ."

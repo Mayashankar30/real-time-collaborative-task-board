@@ -318,7 +318,9 @@ export function HomePage() {
           SyncBoard
         </Link>
         <div className="flex items-center gap-4">
-          <span className="hidden text-sm text-slate-400 sm:inline">{user?.email}</span>
+          <span className="hidden text-sm text-slate-400 sm:inline">
+            {user?.email || 'Offline session'}
+          </span>
           <button
             type="button"
             onClick={handleSignOut}

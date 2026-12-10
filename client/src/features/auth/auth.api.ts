@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { fetchApi } from '../offline/api-connectivity'
 import type { LoginFormValues, SignupFormValues } from './auth.validation'
 
 const authUserSchema = z.object({
@@ -28,7 +29,7 @@ export class AuthApiError extends Error {
 }
 
 async function requestUser(path: string, method: 'GET' | 'POST', body?: object): Promise<AuthUser> {
-  const response = await fetch(path, {
+  const response = await fetchApi(path, {
     method,
     credentials: 'include',
     headers: body ? { 'Content-Type': 'application/json' } : undefined,
@@ -74,7 +75,7 @@ export function registerRequest(
 }
 
 export async function logoutRequest(): Promise<void> {
-  const response = await fetch('/api/auth/logout', {
+  const response = await fetchApi('/api/auth/logout', {
     method: 'POST',
     credentials: 'include',
   })

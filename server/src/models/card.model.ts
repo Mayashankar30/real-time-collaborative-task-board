@@ -58,11 +58,33 @@ const cardSchema = new mongoose.Schema(
       min: 0,
       default: 0,
     },
+    version: {
+      type: Number,
+      required: true,
+      min: 1,
+      default: 1,
+    },
+    clientMutationId: {
+      type: String,
+      maxlength: 100,
+    },
   },
   { timestamps: true, strict: 'throw' },
 )
 
 cardSchema.index({ listId: 1, position: 1 }, { name: 'cards_list_position' })
+cardSchema.index(
+  { title: 'text', description: 'text', labels: 'text' },
+  { name: 'cards_text_search' },
+)
 cardSchema.index({ assigneeId: 1 }, { sparse: true, name: 'cards_assignee' })
+cardSchema.index(
+  { createdBy: 1, clientMutationId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { clientMutationId: { $type: 'string' } },
+    name: 'cards_client_mutation',
+  },
+)
 
 export const Card = mongoose.models.Card ?? mongoose.model('Card', cardSchema)

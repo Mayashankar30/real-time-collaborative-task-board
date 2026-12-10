@@ -5,8 +5,10 @@ import { createApp } from '../app.js'
 import { connectMongo, disconnectMongo } from '../database/mongo.connection.js'
 import { initializeModels } from '../models/index.js'
 import { Board } from '../models/board.model.js'
+import { Activity } from '../models/activity.model.js'
 import { Card } from '../models/card.model.js'
 import { List } from '../models/list.model.js'
+import { Notification } from '../models/notification.model.js'
 import { User } from '../models/user.model.js'
 import { WorkspaceMember } from '../models/workspace-member.model.js'
 import { Workspace } from '../models/workspace.model.js'
@@ -139,6 +141,7 @@ test('board, list, and card APIs enforce workspace roles and keep positions cons
     .send({ title: 'Launch Plan', description: 'Release checklist' })
   assert.equal(boardResponse.status, 201)
   const boardId = boardResponse.body.board.id as string
+  assert.equal(await Activity.countDocuments({ workspaceId, boardId, action: 'board.created' }), 1)
   let foreignBoardId = ''
 
   await t.test('creates and updates boards, while workspace membership scopes reads', async () => {
@@ -248,6 +251,7 @@ test('board, list, and card APIs enforce workspace roles and keep positions cons
         .post(`${workspacePath(workspaceId)}/${boardId}/lists/${firstListId}/cards`)
         .set('Origin', origin)
         .send({
+          clientMutationId: '00000000-0000-4000-8000-000000000001',
           title: 'Prepare release notes',
           description: 'Draft a short summary.',
           assigneeId: member.id,
@@ -260,6 +264,32 @@ test('board, list, and card APIs enforce workspace roles and keep positions cons
       assert.equal(firstCard.body.card.assignee.displayName, 'member')
       assert.equal(firstCard.body.card.priority, 'High')
       assert.deepEqual(firstCard.body.card.labels, ['release', 'docs'])
+      assert.equal(firstCard.body.card.version, 1)
+      assert.equal(
+        await Activity.countDocuments({
+          workspaceId,
+          boardId,
+          targetId: firstCardId,
+          action: 'card.created',
+        }),
+        1,
+      )
+      assert.equal(await Notification.countDocuments({ recipientId: member.id }), 0)
+
+      const replayedCreate = await member.agent
+        .post(`${workspacePath(workspaceId)}/${boardId}/lists/${firstListId}/cards`)
+        .set('Origin', origin)
+        .send({
+          clientMutationId: '00000000-0000-4000-8000-000000000001',
+          title: 'Prepare release notes',
+          description: 'Draft a short summary.',
+          assigneeId: member.id,
+          dueDate,
+          priority: 'High',
+          labels: ['release', 'docs'],
+        })
+      assert.equal(replayedCreate.status, 201)
+      assert.equal(replayedCreate.body.card.id, firstCardId)
 
       const secondCard = await member.agent
         .post(`${workspacePath(workspaceId)}/${boardId}/lists/${firstListId}/cards`)
@@ -267,6 +297,12 @@ test('board, list, and card APIs enforce workspace roles and keep positions cons
         .send({ title: 'Check deployment' })
       assert.equal(secondCard.status, 201)
       const secondCardId = secondCard.body.card.id as string
+      await Card.updateOne({ _id: secondCardId }, { $unset: { version: 1 } })
+      const legacyCardDetails = await member.agent.get(`${workspacePath(workspaceId)}/${boardId}`)
+      const legacyCard = legacyCardDetails.body.board.lists
+        .flatMap((list: { cards: Array<{ id: string; version: number }> }) => list.cards)
+        .find((card: { id: string }) => card.id === secondCardId)
+      assert.equal(legacyCard.version, 1)
 
       const invalidAssignee = await member.agent
         .post(`${workspacePath(workspaceId)}/${boardId}/lists/${firstListId}/cards`)
@@ -283,30 +319,104 @@ test('board, list, and card APIs enforce workspace roles and keep positions cons
       const updated = await member.agent
         .patch(`${workspacePath(workspaceId)}/${boardId}/cards/${secondCardId}`)
         .set('Origin', origin)
-        .send({ title: 'Verify deployment', priority: 'Urgent', assigneeId: owner.id })
+        .send({
+          expectedVersion: 1,
+          title: 'Verify deployment',
+          priority: 'Urgent',
+          assigneeId: owner.id,
+        })
       assert.equal(updated.status, 200)
       assert.equal(updated.body.card.title, 'Verify deployment')
       assert.equal(updated.body.card.assigneeId, owner.id)
+      assert.equal(updated.body.card.version, 2)
+      assert.equal(
+        await Activity.countDocuments({
+          workspaceId,
+          boardId,
+          targetId: secondCardId,
+          action: 'card.assigned',
+        }),
+        1,
+      )
+      assert.equal(
+        await Notification.countDocuments({
+          recipientId: owner.id,
+          type: 'card.assigned',
+          relatedEntityId: secondCardId,
+        }),
+        1,
+      )
+
+      const staleUpdate = await member.agent
+        .patch(`${workspacePath(workspaceId)}/${boardId}/cards/${secondCardId}`)
+        .set('Origin', origin)
+        .send({ expectedVersion: 1, priority: 'Low', assigneeId: member.id })
+      assert.equal(staleUpdate.status, 409)
+      assert.equal(staleUpdate.body.currentCard.version, 2)
+      assert.equal(staleUpdate.body.currentCard.title, 'Verify deployment')
+      assert.equal(staleUpdate.body.currentCard.priority, 'Urgent')
+      assert.equal(staleUpdate.body.currentCard.assigneeId, owner.id)
 
       const moved = await member.agent
         .patch(`${workspacePath(workspaceId)}/${boardId}/cards/${secondCardId}/move`)
         .set('Origin', origin)
-        .send({ listId: secondListId, position: 0 })
+        .send({ listId: secondListId, position: 0, expectedVersion: 2 })
       assert.equal(moved.status, 200)
       assert.equal(moved.body.card.listId, secondListId)
+      assert.equal(moved.body.card.version, 3)
+
+      const staleMove = await member.agent
+        .patch(`${workspacePath(workspaceId)}/${boardId}/cards/${secondCardId}/move`)
+        .set('Origin', origin)
+        .send({ listId: firstListId, position: 0, expectedVersion: 2 })
+      assert.equal(staleMove.status, 409)
+      assert.equal(staleMove.body.currentCard.version, 3)
+      assert.equal(staleMove.body.currentCard.listId, secondListId)
+
+      const staleDelete = await member.agent
+        .delete(`${workspacePath(workspaceId)}/${boardId}/cards/${secondCardId}`)
+        .set('Origin', origin)
+        .send({ expectedVersion: 2 })
+      assert.equal(staleDelete.status, 409)
+      assert.equal(staleDelete.body.currentCard.version, 3)
+      assert.ok(await Card.findById(secondCardId))
 
       const reordered = await member.agent
         .patch(`${workspacePath(workspaceId)}/${boardId}/cards/${firstCardId}/move`)
         .set('Origin', origin)
-        .send({ listId: firstListId, position: 0 })
+        .send({ listId: firstListId, position: 0, expectedVersion: 1 })
       assert.equal(reordered.status, 200)
       assert.equal(reordered.body.card.position, 0)
+      assert.equal(reordered.body.card.version, 2)
+
+      const concurrentUpdates = await Promise.all([
+        member.agent
+          .patch(`${workspacePath(workspaceId)}/${boardId}/cards/${firstCardId}`)
+          .set('Origin', origin)
+          .send({ expectedVersion: 2, title: 'Winner title' }),
+        owner.agent
+          .patch(`${workspacePath(workspaceId)}/${boardId}/cards/${firstCardId}`)
+          .set('Origin', origin)
+          .send({ expectedVersion: 2, priority: 'Urgent' }),
+      ])
+      assert.deepEqual(concurrentUpdates.map((response) => response.status).sort(), [200, 409])
+      const conflictResponse = concurrentUpdates.find((response) => response.status === 409)
+      const successfulResponse = concurrentUpdates.find((response) => response.status === 200)
+      assert.ok(conflictResponse)
+      assert.ok(successfulResponse)
+      assert.equal(conflictResponse.body.currentCard.version, 3)
+      assert.equal(successfulResponse.body.card.version, 3)
+      assert.notEqual(
+        conflictResponse.body.currentCard.title === 'Winner title',
+        conflictResponse.body.currentCard.priority === 'Urgent',
+      )
 
       const viewerUpdate = await viewer.agent
         .patch(`${workspacePath(workspaceId)}/${boardId}/cards/${firstCardId}`)
         .set('Origin', origin)
-        .send({ title: 'Not allowed' })
+        .send({ expectedVersion: 1, title: 'Not allowed' })
       assert.equal(viewerUpdate.status, 403)
+      assert.equal(viewerUpdate.body.currentCard, undefined)
 
       const details = await viewer.agent.get(`${workspacePath(workspaceId)}/${boardId}`)
       assert.equal(details.status, 200)
@@ -331,16 +441,19 @@ test('board, list, and card APIs enforce workspace roles and keep positions cons
       assert.equal(removed.status, 204)
       const unassignedCard = await Card.findById(firstCardId).lean()
       assert.equal(unassignedCard?.assigneeId, null)
+      assert.equal(unassignedCard?.version, 4)
 
       const viewerDelete = await viewer.agent
         .delete(`${workspacePath(workspaceId)}/${boardId}/cards/${firstCardId}`)
         .set('Origin', origin)
+        .send({ expectedVersion: 4 })
       assert.equal(viewerDelete.status, 403)
 
       const cardDelete = await owner.agent
         .delete(`${workspacePath(workspaceId)}/${boardId}/cards/${secondCardId}`)
         .set('Origin', origin)
-      assert.equal(cardDelete.status, 204)
+        .send({ expectedVersion: 3 })
+      assert.equal(cardDelete.status, 200)
       assert.equal(await Card.findById(secondCardId), null)
     },
   )

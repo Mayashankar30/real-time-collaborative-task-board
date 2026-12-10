@@ -1,4 +1,7 @@
 import { create } from 'zustand'
+import { useAuthStore } from '../auth/auth.store'
+import { cacheWorkspaces, purgeWorkspaceCache } from '../offline/offline.database'
+import { useOfflineStore } from '../offline/offline.store'
 import {
   createWorkspaceRequest,
   deleteWorkspaceRequest,
@@ -51,21 +54,35 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
   createWorkspace: async (input) => {
     const workspace = await createWorkspaceRequest(input)
-    set((state) => ({
-      workspaces: [workspace, ...state.workspaces],
+    const workspaces = [workspace, ...get().workspaces]
+    set({
+      workspaces,
       activeWorkspaceId: workspace.id,
       error: null,
-    }))
+    })
+    await persistWorkspaces(workspaces)
     return workspace
   },
   updateWorkspace: async (workspaceId, input) => {
     const workspace = await updateWorkspaceRequest(workspaceId, input)
-    set((state) => ({
-      workspaces: state.workspaces.map((item) => (item.id === workspace.id ? workspace : item)),
-    }))
+    const workspaces = get().workspaces.map((item) => (item.id === workspace.id ? workspace : item))
+    set({ workspaces })
+    await persistWorkspaces(workspaces)
   },
   deleteWorkspace: async (workspaceId) => {
     await deleteWorkspaceRequest(workspaceId)
+    const userId = useAuthStore.getState().user?.id
+    if (userId) {
+      try {
+        await purgeWorkspaceCache(userId, workspaceId)
+      } catch (error) {
+        useOfflineStore
+          .getState()
+          .setStorageError(
+            error instanceof Error ? error.message : 'Unable to clear the deleted workspace cache.',
+          )
+      }
+    }
     set((state) => {
       const workspaces = state.workspaces.filter((workspace) => workspace.id !== workspaceId)
       const activeWorkspaceId =
@@ -74,5 +91,19 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
           : state.activeWorkspaceId
       return { workspaces, activeWorkspaceId }
     })
+    await persistWorkspaces(get().workspaces)
   },
 }))
+
+async function persistWorkspaces(workspaces: Workspace[]): Promise<void> {
+  const userId = useAuthStore.getState().user?.id
+  if (!userId) return
+  try {
+    await cacheWorkspaces(userId, workspaces)
+    useOfflineStore.getState().setStorageError(null)
+  } catch (error) {
+    useOfflineStore
+      .getState()
+      .setStorageError(error instanceof Error ? error.message : 'Unable to cache workspaces.')
+  }
+}

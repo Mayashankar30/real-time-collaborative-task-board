@@ -31,6 +31,24 @@ export default tseslint.config(
     },
   },
   {
+    files: ['load-tests/**/*.mjs'],
+    languageOptions: {
+      globals: globals.node,
+    },
+  },
+  {
+    files: ['load-tests/rest.k6.js'],
+    languageOptions: {
+      globals: {
+        ...globals.node,
+        __ENV: 'readonly',
+        __ITER: 'readonly',
+        __VU: 'readonly',
+        open: 'readonly',
+      },
+    },
+  },
+  {
     files: ['client/vite.config.ts'],
     languageOptions: {
       globals: globals.node,

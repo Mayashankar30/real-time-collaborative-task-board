@@ -44,6 +44,7 @@ interface CardRecord {
   priority: Priority
   labels: string[]
   position: number
+  version?: number
   createdAt: Date
   updatedAt: Date
 }
@@ -61,6 +62,10 @@ interface CardInput {
   dueDate: string | null
   priority: Priority
   labels: string[]
+}
+
+interface CreateCardInput extends CardInput {
+  clientMutationId?: string
 }
 
 function boardSummary(board: BoardRecord) {
@@ -105,6 +110,7 @@ function cardSummary(card: CardRecord, usersById: Map<string, UserSummary>) {
     priority: card.priority,
     labels: card.labels,
     position: card.position,
+    version: card.version ?? 1,
     createdAt: card.createdAt,
     updatedAt: card.updatedAt,
   }
@@ -167,20 +173,80 @@ async function compactLists(boardId: string, session: ClientSession) {
   return lists.map((list, position) => listSummary(list, position))
 }
 
-async function compactCards(listId: string, session: ClientSession): Promise<void> {
+function versionOf(card: CardRecord): number {
+  return card.version ?? 1
+}
+
+function versionCondition(version: number): Record<string, unknown> {
+  return version === 1 ? { $or: [{ version: 1 }, { version: { $exists: false } }] } : { version }
+}
+
+async function cardSummaries(cards: CardRecord[], session?: ClientSession) {
+  const assigneeIds = cards.flatMap((card) => (card.assigneeId ? [card.assigneeId] : []))
+  let usersQuery = User.find({ _id: { $in: assigneeIds } }).select('email displayName')
+  if (session) usersQuery = usersQuery.session(session)
+  const users = assigneeIds.length ? await usersQuery.lean() : []
+  const usersById = new Map(users.map((user) => [user._id.toString(), user]))
+  return cards.map((card) => cardSummary(card, usersById))
+}
+
+const cardConflictMessage = 'This card was updated by another user. Your changes were not saved.'
+
+class CardVersionMismatchError extends Error {}
+
+async function throwCardVersionConflict(boardId: string, cardId: string): Promise<never> {
+  const currentCard = await getCardSummary(boardId, cardId)
+  throw new ApiError(409, cardConflictMessage, { currentCard })
+}
+
+async function withCardTransaction<Result>(
+  boardId: string,
+  cardId: string,
+  operation: (session: ClientSession) => Promise<Result>,
+): Promise<Result> {
+  try {
+    return await withMongoTransaction(operation)
+  } catch (error) {
+    if (error instanceof CardVersionMismatchError) {
+      return throwCardVersionConflict(boardId, cardId)
+    }
+    throw error
+  }
+}
+
+async function compactCards(listId: string, session: ClientSession) {
   const cards = await Card.find({ listId }).sort({ position: 1, _id: 1 }).session(session).lean()
-  if (cards.length) {
-    await Card.bulkWrite(
-      cards.map((card, position) => ({
-        updateOne: {
-          filter: { _id: card._id, listId },
-          update: { $set: { position, updatedAt: new Date() } },
-        },
-      })),
+  const now = new Date()
+  const changedCards = cards.flatMap((card, position) =>
+    card.position !== position ? [{ card, position }] : [],
+  )
+  if (changedCards.length) {
+    const result = await Card.bulkWrite(
+      changedCards.map(({ card, position }) => {
+        const version = versionOf(card)
+        return {
+          updateOne: {
+            filter: { _id: card._id, listId, ...versionCondition(version) },
+            update: { $set: { position, version: version + 1, updatedAt: now } },
+          },
+        }
+      }),
       { session },
     )
+    if (result.matchedCount !== changedCards.length) {
+      throw new CardVersionMismatchError()
+    }
   }
   await List.updateOne({ _id: listId }, { $set: { nextCardPosition: cards.length } }, { session })
+  const reindexedCards = changedCards.map(({ card, position }) => {
+    return {
+      ...card,
+      position,
+      version: versionOf(card) + 1,
+      updatedAt: now,
+    }
+  })
+  return cardSummaries(reindexedCards, session)
 }
 
 async function getCardInBoard(
@@ -214,6 +280,31 @@ async function getCardSummary(boardId: string, cardId: string) {
     : []
   const usersById = new Map(users.map((user) => [user._id.toString(), user]))
   return cardSummary(card, usersById)
+}
+
+async function findCardForIdempotentCreate(
+  boardId: string,
+  listId: string,
+  creatorId: string,
+  clientMutationId: string,
+  session?: ClientSession,
+): Promise<string | null> {
+  let cardQuery = Card.findOne({ createdBy: creatorId, clientMutationId }).select('_id listId')
+  if (session) cardQuery = cardQuery.session(session)
+  const existing = await cardQuery.lean()
+  if (!existing) return null
+
+  let listQuery = List.findOne({ _id: existing.listId, boardId }).select('_id')
+  if (session) listQuery = listQuery.session(session)
+  const list = await listQuery.lean()
+  if (!list || existing.listId.toString() !== listId) {
+    throw new ApiError(409, 'This card creation operation has already been used.')
+  }
+  return existing._id.toString()
+}
+
+function isDuplicateKeyError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 11000
 }
 
 export async function listBoards(workspaceId: string) {
@@ -442,84 +533,147 @@ export async function createCard(
   boardId: string,
   listId: string,
   creatorId: string,
-  input: CardInput,
+  input: CreateCardInput,
 ) {
-  const card = await withMongoTransaction(async (session) => {
-    const list = await List.findOne({ _id: listId, boardId }).session(session)
-    if (!list) {
-      throw new ApiError(404, 'List not found.')
-    }
-
-    await assertAssigneeIsMember(context, input.assigneeId, session)
-    const lastCard = await Card.findOne({ listId })
-      .sort({ position: -1, _id: -1 })
-      .select('position')
-      .session(session)
-      .lean()
-    const position = Math.max(list.nextCardPosition ?? 0, (lastCard?.position ?? -1) + 1)
-    list.nextCardPosition = position + 1
-    await list.save({ session })
-
-    const [createdCard] = await Card.create(
-      [
-        {
-          title: input.title,
-          description: input.description,
+  let cardId: string
+  try {
+    cardId = await withMongoTransaction(async (session) => {
+      if (input.clientMutationId) {
+        const existingId = await findCardForIdempotentCreate(
+          boardId,
           listId,
-          assigneeId: input.assigneeId,
-          dueDate: input.dueDate ? new Date(input.dueDate) : null,
-          priority: input.priority,
-          labels: input.labels,
-          createdBy: creatorId,
-          position,
-        },
-      ],
-      { session },
-    )
-    return createdCard
-  })
+          creatorId,
+          input.clientMutationId,
+          session,
+        )
+        if (existingId) return existingId
+      }
 
-  return getCardSummary(boardId, card._id.toString())
+      const list = await List.findOne({ _id: listId, boardId }).session(session)
+      if (!list) {
+        throw new ApiError(404, 'List not found.')
+      }
+
+      await assertAssigneeIsMember(context, input.assigneeId, session)
+      const lastCard = await Card.findOne({ listId })
+        .sort({ position: -1, _id: -1 })
+        .select('position')
+        .session(session)
+        .lean()
+      const position = Math.max(list.nextCardPosition ?? 0, (lastCard?.position ?? -1) + 1)
+      list.nextCardPosition = position + 1
+      await list.save({ session })
+
+      const [createdCard] = await Card.create(
+        [
+          {
+            title: input.title,
+            description: input.description,
+            listId,
+            assigneeId: input.assigneeId,
+            dueDate: input.dueDate ? new Date(input.dueDate) : null,
+            priority: input.priority,
+            labels: input.labels,
+            createdBy: creatorId,
+            position,
+            clientMutationId: input.clientMutationId,
+          },
+        ],
+        { session },
+      )
+      return createdCard._id.toString()
+    })
+  } catch (error) {
+    if (!input.clientMutationId || !isDuplicateKeyError(error)) throw error
+    const existingId = await findCardForIdempotentCreate(
+      boardId,
+      listId,
+      creatorId,
+      input.clientMutationId,
+    )
+    if (!existingId) throw error
+    cardId = existingId
+  }
+
+  return getCardSummary(boardId, cardId)
 }
 
 export async function updateCard(
   context: WorkspaceContext,
   boardId: string,
   cardId: string,
+  expectedVersion: number,
   input: Partial<CardInput>,
 ) {
-  await withMongoTransaction(async (session) => {
+  const updated = await withCardTransaction(boardId, cardId, async (session) => {
     const card = await getCardInBoard(boardId, cardId, session)
+    if (versionOf(card) !== expectedVersion) {
+      return false
+    }
+
     if (input.assigneeId !== undefined) {
       await assertAssigneeIsMember(context, input.assigneeId, session)
     }
 
-    const document = await Card.findById(card._id).session(session)
-    if (!document) {
-      throw new ApiError(404, 'Card not found.')
+    const fields: Record<string, unknown> = {
+      version: expectedVersion + 1,
     }
-    if (input.title !== undefined) document.title = input.title
-    if (input.description !== undefined) document.description = input.description
+    if (input.title !== undefined) fields.title = input.title
+    if (input.description !== undefined) fields.description = input.description
     if (input.assigneeId !== undefined) {
-      document.assigneeId = input.assigneeId ? new mongoose.Types.ObjectId(input.assigneeId) : null
+      fields.assigneeId = input.assigneeId ? new mongoose.Types.ObjectId(input.assigneeId) : null
     }
     if (input.dueDate !== undefined) {
-      document.dueDate = input.dueDate ? new Date(input.dueDate) : null
+      fields.dueDate = input.dueDate ? new Date(input.dueDate) : null
     }
-    if (input.priority !== undefined) document.priority = input.priority
-    if (input.labels !== undefined) document.labels = input.labels
-    await document.save({ session })
+    if (input.priority !== undefined) fields.priority = input.priority
+    if (input.labels !== undefined) fields.labels = input.labels
+
+    const result = await Card.updateOne(
+      {
+        _id: card._id,
+        listId: card.listId,
+        ...versionCondition(expectedVersion),
+      },
+      { $set: fields },
+      { session, runValidators: true },
+    )
+    return result.modifiedCount === 1
   })
+
+  if (!updated) {
+    return throwCardVersionConflict(boardId, cardId)
+  }
 
   return getCardSummary(boardId, cardId)
 }
 
-export async function deleteCard(boardId: string, cardId: string): Promise<void> {
-  await withMongoTransaction(async (session) => {
+export async function deleteCard(boardId: string, cardId: string, expectedVersion: number) {
+  const result = await withCardTransaction(boardId, cardId, async (session) => {
     const card = await getCardInBoard(boardId, cardId, session)
-    await Card.deleteOne({ _id: card._id }, { session })
-    await compactCards(card.listId.toString(), session)
+    if (versionOf(card) !== expectedVersion) {
+      return { conflict: true, updatedCards: [] }
+    }
+
+    const deleted = await Card.deleteOne(
+      {
+        _id: card._id,
+        listId: card.listId,
+        ...versionCondition(expectedVersion),
+      },
+      { session },
+    )
+    if (deleted.deletedCount !== 1) {
+      return { conflict: true, updatedCards: [] }
+    }
+    const updatedCards = await compactCards(card.listId.toString(), session)
+    return { conflict: false, updatedCards }
   })
+
+  if (result.conflict) {
+    return throwCardVersionConflict(boardId, cardId)
+  }
+  return result.updatedCards
 }
 
 export async function moveCard(
@@ -527,16 +681,21 @@ export async function moveCard(
   cardId: string,
   destinationListId: string,
   position: number,
+  expectedVersion: number,
 ) {
-  await withMongoTransaction(async (session) => {
+  const result = await withCardTransaction(boardId, cardId, async (session) => {
     const card = await getCardInBoard(boardId, cardId, session)
-    const sourceListId = card.listId.toString()
+    if (versionOf(card) !== expectedVersion) {
+      return { conflict: true as const }
+    }
+
+    const originalListId = card.listId.toString()
     const destinationList = await List.findOne({ _id: destinationListId, boardId }).session(session)
     if (!destinationList) {
       throw new ApiError(404, 'Destination list not found.')
     }
 
-    const sourceCards = await Card.find({ listId: sourceListId })
+    const sourceCards = await Card.find({ listId: originalListId })
       .sort({ position: 1, _id: 1 })
       .session(session)
       .lean()
@@ -546,29 +705,56 @@ export async function moveCard(
     }
 
     const now = new Date()
-    if (sourceListId === destinationListId) {
+    if (originalListId === destinationListId) {
       const reordered = sourceCards.filter((item) => item._id.toString() !== cardId)
       if (position > reordered.length) {
         throw new ApiError(400, 'Card position is outside the list.')
       }
       reordered.splice(position, 0, movingCard)
-      if (reordered.length) {
-        await Card.bulkWrite(
-          reordered.map((item, nextPosition) => ({
-            updateOne: {
-              filter: { _id: item._id, listId: sourceListId },
-              update: { $set: { position: nextPosition, updatedAt: now } },
-            },
-          })),
+      const changedCards = reordered.flatMap((item, nextPosition) =>
+        item._id.toString() === cardId || item.position !== nextPosition
+          ? [{ item, nextPosition }]
+          : [],
+      )
+      if (changedCards.length) {
+        const result = await Card.bulkWrite(
+          changedCards.map(({ item, nextPosition }) => {
+            const version = versionOf(item)
+            return {
+              updateOne: {
+                filter: {
+                  _id: item._id,
+                  listId: originalListId,
+                  ...versionCondition(item._id.toString() === cardId ? expectedVersion : version),
+                },
+                update: { $set: { position: nextPosition, version: version + 1, updatedAt: now } },
+              },
+            }
+          }),
           { session },
         )
+        if (result.matchedCount !== changedCards.length) {
+          throw new CardVersionMismatchError()
+        }
       }
       await List.updateOne(
-        { _id: sourceListId },
+        { _id: originalListId },
         { $set: { nextCardPosition: reordered.length } },
         { session },
       )
-      return
+      const updatedRecords = changedCards.map(({ item, nextPosition }) => {
+        return {
+          ...item,
+          position: nextPosition,
+          version: versionOf(item) + 1,
+          updatedAt: now,
+        }
+      })
+      return {
+        conflict: false as const,
+        sourceListId: originalListId,
+        updatedCards: await cardSummaries(updatedRecords, session),
+      }
     }
 
     const destinationCards = await Card.find({ listId: destinationListId })
@@ -582,29 +768,51 @@ export async function moveCard(
     const remainingSourceCards = sourceCards.filter((item) => item._id.toString() !== cardId)
     const reorderedDestination = [...destinationCards]
     reorderedDestination.splice(position, 0, movingCard)
+    const changedSourceCards = remainingSourceCards.flatMap((item, nextPosition) =>
+      item.position !== nextPosition ? [{ item, nextPosition }] : [],
+    )
+    const changedDestinationCards = reorderedDestination.flatMap((item, nextPosition) =>
+      item._id.toString() === cardId || item.position !== nextPosition
+        ? [{ item, nextPosition }]
+        : [],
+    )
     const writes = [
-      ...remainingSourceCards.map((item, nextPosition) => ({
-        updateOne: {
-          filter: { _id: item._id, listId: sourceListId },
-          update: { $set: { position: nextPosition, updatedAt: now } },
-        },
-      })),
-      ...reorderedDestination.map((item, nextPosition) => ({
-        updateOne: {
-          filter: { _id: item._id },
-          update: {
-            $set: {
-              listId: destinationListId,
-              position: nextPosition,
-              updatedAt: now,
+      ...changedSourceCards.map(({ item, nextPosition }) => {
+        const version = versionOf(item)
+        return {
+          updateOne: {
+            filter: { _id: item._id, listId: originalListId, ...versionCondition(version) },
+            update: { $set: { position: nextPosition, version: version + 1, updatedAt: now } },
+          },
+        }
+      }),
+      ...changedDestinationCards.map(({ item, nextPosition }) => {
+        const version = versionOf(item)
+        return {
+          updateOne: {
+            filter: {
+              _id: item._id,
+              listId: item._id.toString() === cardId ? originalListId : destinationListId,
+              ...versionCondition(item._id.toString() === cardId ? expectedVersion : version),
+            },
+            update: {
+              $set: {
+                listId: destinationListId,
+                position: nextPosition,
+                version: version + 1,
+                updatedAt: now,
+              },
             },
           },
-        },
-      })),
+        }
+      }),
     ]
-    await Card.bulkWrite(writes, { session })
+    const writeResult = await Card.bulkWrite(writes, { session })
+    if (writeResult.matchedCount !== writes.length) {
+      throw new CardVersionMismatchError()
+    }
     await List.updateOne(
-      { _id: sourceListId },
+      { _id: originalListId },
       { $set: { nextCardPosition: remainingSourceCards.length } },
       { session },
     )
@@ -613,7 +821,41 @@ export async function moveCard(
       { $set: { nextCardPosition: reorderedDestination.length } },
       { session },
     )
+    const updatedRecords = [
+      ...changedSourceCards.map(({ item, nextPosition }) => {
+        return {
+          ...item,
+          position: nextPosition,
+          version: versionOf(item) + 1,
+          updatedAt: now,
+        }
+      }),
+      ...changedDestinationCards.map(({ item, nextPosition }) => ({
+        ...item,
+        listId: destinationList._id,
+        position: nextPosition,
+        version: versionOf(item) + 1,
+        updatedAt: now,
+      })),
+    ]
+    return {
+      conflict: false as const,
+      sourceListId: originalListId,
+      updatedCards: await cardSummaries(updatedRecords, session),
+    }
   })
 
-  return getCardSummary(boardId, cardId)
+  if (result.conflict) {
+    return throwCardVersionConflict(boardId, cardId)
+  }
+
+  const card = result.updatedCards.find((updatedCard) => updatedCard.id === cardId)
+  if (!card) {
+    throw new ApiError(500, 'The moved card was not included in the update result.')
+  }
+  return {
+    card,
+    sourceListId: result.sourceListId,
+    updatedCards: result.updatedCards,
+  }
 }

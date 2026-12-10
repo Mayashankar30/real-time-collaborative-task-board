@@ -43,7 +43,7 @@ export function GuestOnlyRoute() {
     return <AuthLoadingScreen />
   }
 
-  return status === 'authenticated' ? (
+  return status === 'authenticated' || status === 'offline' ? (
     <Navigate to={getRequestedDestination(location)} replace />
   ) : (
     <Outlet />
@@ -58,7 +58,7 @@ export function ProtectedRoute() {
     return <AuthLoadingScreen />
   }
 
-  return status === 'authenticated' ? (
+  return status === 'authenticated' || status === 'offline' ? (
     <Outlet />
   ) : (
     <Navigate to="/login" state={{ from: location }} replace />

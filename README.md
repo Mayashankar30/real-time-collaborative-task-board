@@ -140,6 +140,21 @@ require MongoDB transactions, so use Atlas or a local replica set.
 | `PATCH`  | `/api/workspaces/:workspaceId/boards/:boardId/cards/:cardId/move`  | Move or reorder a card            |
 | `DELETE` | `/api/workspaces/:workspaceId/boards/:boardId/cards/:cardId`       | Delete a card                     |
 
+Every card response includes a monotonically increasing `version` (new cards
+start at `1`; older documents without a stored version are treated as version
+`1`). Card update, move/reorder, and delete requests must include the version
+the client last read:
+
+```json
+{ "expectedVersion": 3, "title": "Updated title" }
+```
+
+Move requests include `expectedVersion` alongside `listId` and `position`;
+delete requests send it in their JSON body. A stale version returns `409` with
+the latest authorized `currentCard`; the attempted mutation is not saved or
+broadcast. Successful moves and deletes also version any cards whose positions
+changed, and return those updated cards to the initiating client.
+
 | Board action                              | Owner | Admin | Member | Viewer |
 | ----------------------------------------- | ----- | ----- | ------ | ------ |
 | View boards, lists, and cards             | Yes   | Yes   | Yes    | Yes    |
@@ -150,8 +165,154 @@ require MongoDB transactions, so use Atlas or a local replica set.
 The board interface supports native drag-and-drop for list ordering and card
 movement. Failed reorders restore the prior board state and show an error.
 Card details include description, workspace-member assignee, due date, priority,
-and labels. Real-time synchronization, offline support, notifications, and
-activity history are not included.
+and labels. Socket.IO provides real-time board synchronization. Limited offline
+board access and card synchronization are supported as described below.
+
+## Global search
+
+The authenticated search endpoint searches accessible workspace names and
+descriptions, board names and descriptions, list names, and card titles,
+descriptions, and labels:
+
+| Method | Endpoint                                                                    | Purpose                             |
+| ------ | --------------------------------------------------------------------------- | ----------------------------------- |
+| `GET`  | `/api/search?q=&workspaceId=&boardId=&assigneeId=&priority=&limit=&cursor=` | Search authorized workspace content |
+
+Search requires a 2–100 character query and returns at most 50 results per page.
+Results are grouped in workspace, board, list, then card order, with stable
+cursor pagination. Workspace and board filters constrain the accessible
+hierarchy; assignee and priority filters return matching cards only. Assignee
+filters must refer to an owner or active member in the selected workspace
+scope. Cards do not have a status field, so status filtering is not supported.
+Search uses MongoDB text indexes; it is token-based and does not provide fuzzy
+matching or arbitrary partial-word prefix search. Search results are not cached
+in the browser.
+
+## Real-time collaboration
+
+The Socket.IO server shares the Express HTTP server and authenticates each
+connection from the existing HTTP-only `syncboard_session` cookie. It does not
+accept JWTs in query strings or socket auth payloads. Connected users must join
+a workspace room before joining one of its board rooms; both joins validate
+current membership and board ownership. All roles can receive updates, while
+existing REST authorization remains authoritative for mutations.
+
+Board changes continue to use the REST API. After a successful database write,
+the API broadcasts the corresponding event to the workspace room (board changes)
+or authorized board room (list and card changes). The requesting socket is
+excluded when its ID is associated with the authenticated REST request. Card
+events include their version, and clients ignore duplicate or stale card events.
+Membership removal revokes the user's workspace and board room access;
+role changes are delivered to that user so the client can refresh permissions.
+
+| Entity           | Events                                                                         |
+| ---------------- | ------------------------------------------------------------------------------ |
+| Board            | `board:created`, `board:updated`, `board:deleted`                              |
+| List             | `list:created`, `list:updated`, `list:deleted`, `list:reordered`               |
+| Card             | `card:created`, `card:updated`, `card:deleted`, `card:moved`, `card:reordered` |
+| Workspace access | `workspace:role-changed`, `workspace:access-revoked`                           |
+
+## Activity history and notifications
+
+Successful board, list, card, and workspace-member mutations create persistent
+workspace activity records. Activity is shown on the board screen in reverse
+chronological order with load-more pagination. The activity API is restricted
+to active workspace members and supports an optional board filter:
+
+| Method | Endpoint                                                          | Purpose                                     |
+| ------ | ----------------------------------------------------------------- | ------------------------------------------- |
+| `GET`  | `/api/workspaces/:workspaceId/activities?boardId=&limit=&cursor=` | Read authorized workspace or board activity |
+
+Notifications are stored per recipient and are created for relevant
+collaboration events such as card assignment/updates and workspace invitations
+or role changes. The notification APIs only return or modify the authenticated
+user's own records:
+
+| Method  | Endpoint                                  | Purpose                        |
+| ------- | ----------------------------------------- | ------------------------------ |
+| `GET`   | `/api/notifications?limit=&cursor=`       | Read notification history      |
+| `GET`   | `/api/notifications/unread-count`         | Get unread count               |
+| `PATCH` | `/api/notifications/:notificationId/read` | Mark one notification as read  |
+| `PATCH` | `/api/notifications/read-all`             | Mark all notifications as read |
+
+Activities and notifications are persisted after the underlying mutation
+succeeds; unconfirmed offline queue entries do not generate records. Activity
+is broadcast to the authorized workspace room as `activity:created`.
+Notifications and `notifications:unread-count` are delivered only to the
+authenticated recipient's private Socket.IO room. The frontend refreshes these
+feeds after reconnecting and shows loading, empty, and error states.
+
+## Offline access and synchronization
+
+SyncBoard caches previously loaded workspaces, board summaries, board details,
+and workspace members in browser IndexedDB, scoped to the signed-in user. It
+does not store passwords, JWTs, or session cookies. The production frontend
+also caches its application shell and hashed assets in a service worker so a
+previously loaded app can reopen while offline. The service worker is registered
+for production builds and requires HTTPS or localhost; the Vite development
+server does not register it.
+
+Offline card operations are queued in order and remain visible as pending until
+the server confirms them. Supported offline operations are creating cards,
+editing title, description, priority, due date, labels, and assignment (only
+when the assignee is in cached workspace-member data), moving cards between
+cached lists, and deleting cards. Boards/lists must already be cached; board
+and list management itself remains online-only. New cards use temporary IDs
+until the server confirms creation. Create requests use an operation ID so
+retries do not create duplicate cards.
+
+When connectivity returns, SyncBoard verifies the authenticated session and
+replays queued requests through the existing REST endpoints. The server remains
+authoritative for membership, RBAC, validation, and card versions. Transient
+network/server failures can be retried; validation and authorization failures
+are surfaced and are not retried automatically. A stale card operation is
+marked as a conflict with the latest authorized server card. The user can
+choose the server version or explicitly reapply the local edit against the
+latest version; SyncBoard never silently overwrites the conflict.
+
+Do not clear browser site data while changes are pending: doing so removes the
+local cache and queued operations. The cache is browser-local and is not shared
+between devices.
+
+### Offline browser check
+
+1. Build and serve the production client:
+
+   ```powershell
+   npm run build --workspace @syncboard/client
+   npm run preview --workspace @syncboard/client
+   ```
+
+   Keep the API and MongoDB running. Vite preview proxies API and health
+   requests using `VITE_API_URL`; production hosting must provide equivalent
+   same-origin routing or a reverse proxy.
+
+2. Sign in, open a workspace and board, and wait for the service worker to
+   activate (Application → Service Workers in browser developer tools). Reload
+   once after activation so the page is controlled by the worker.
+3. Use developer tools' Network **Offline** mode and reload the board. Cached
+   board contents should appear with a cached/offline indicator.
+4. Create or edit a card, move it, and delete a card. Confirm the pending count
+   changes and reload once more while still offline.
+5. Restore network access. Confirm the pending count decreases after sync and
+   the server-backed board shows the same changes. Use two browser sessions to
+   create a card-version conflict and verify the conflict choices.
+
+### Two-user browser check
+
+1. Start the app and sign in as two different users in separate browser
+   profiles (or one regular and one private window). Ensure both users are
+   active members of the same workspace; configure invitation email delivery
+   if you need to invite the second account.
+2. Open the same board in both sessions and confirm each shows **Connected**.
+3. In session A, create a card. Confirm it appears in session B without a
+   refresh.
+4. Move the card in session A and verify its new list and position in session B.
+5. Edit the card in session B and confirm the change appears in session A.
+6. Delete the card in session A and confirm it disappears from session B.
+
+Use Owner/Admin for board and list changes; Members can create and edit cards.
+Viewers can observe realtime updates but remain read-only.
 
 ### Invitation email configuration
 
@@ -174,8 +335,14 @@ npm run test --workspace @syncboard/server
 
 The API tests cover workspace and board scoping, list/card CRUD and ordering,
 assignees, invitation expiry and email matching, role changes, Owner protections,
-and Viewer read-only access. Integration test files run sequentially because
-they share a test database and clean up their own fixtures.
+Viewer read-only access, activity and notification persistence, ownership,
+pagination and read state, authenticated socket room access, private notification
+delivery, board/list/card events, initiating-client suppression, membership
+revocation, reconnects, and optimistic-concurrency conflicts including concurrent
+edits and stale moves. The global search API tests cover text matches, filters,
+pagination, invalid input, unauthenticated access, and cross-workspace isolation.
+Integration test files run sequentially because they share a test database and
+clean up their own fixtures.
 
 ### MongoDB Atlas
 
@@ -196,6 +363,13 @@ they share a test database and clean up their own fixtures.
 | `npm run build`        | Build all workspaces                   |
 | `npm run lint`         | Run ESLint                             |
 | `npm run format:check` | Check formatting with Prettier         |
+
+## Load testing
+
+Phase 10 load-test scripts and isolated-database instructions are in
+[load-tests/README.md](./load-tests/README.md). They use k6 for REST and the
+existing `socket.io-client` dependency for authenticated Socket.IO tests. Do
+not run them against production or the regular `syncboard` database.
 
 ## Environment
 

@@ -1,6 +1,17 @@
-import { useEffect, useState, type DragEvent, type FormEvent } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { AuthError } from '../components/AuthError'
+import type {
+  RealtimeBoardSummary,
+  RealtimeCardSummary,
+  RealtimeListSummary,
+} from '@syncboard/shared'
+import {
+  getRealtimeSocket,
+  joinBoardRoom,
+  joinWorkspaceRoom,
+} from '../features/realtime/socket.service'
+import { useRealtimeStore } from '../features/realtime/realtime.store'
 import {
   createBoard,
   createCard,
@@ -10,6 +21,7 @@ import {
   deleteList,
   fetchBoard,
   fetchBoards,
+  BoardApiError,
   getBoardErrorMessage,
   moveCard,
   reorderLists,
@@ -25,6 +37,22 @@ import {
 } from '../features/boards/board.api'
 import { fetchWorkspaceMembers, type WorkspaceMember } from '../features/workspaces/workspace.api'
 import { useWorkspaceStore } from '../features/workspaces/workspace.store'
+import { useAuthStore } from '../features/auth/auth.store'
+import { isTransientApiFailure } from '../features/offline/api-connectivity'
+import {
+  cacheBoard,
+  enqueueOfflineOperation,
+  getOfflineOperations,
+} from '../features/offline/offline.database'
+import {
+  createOfflineCard,
+  createOfflineDeleteOperation,
+  createOfflineMoveOperation,
+  createOfflineUpdateOperation,
+  applyOfflineOperations,
+} from '../features/offline/offline.mutations'
+import { useOfflineStore } from '../features/offline/offline.store'
+import { ActivityFeed } from '../features/activities/ActivityFeed'
 
 const fieldClass =
   'w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-slate-100 outline-none placeholder:text-slate-500 focus:border-cyan-400'
@@ -44,12 +72,46 @@ function rolePermissions(role: string | undefined) {
 }
 
 function BoardHeader({ workspaceName }: { workspaceName: string }) {
+  const connectionStatus = useRealtimeStore((state) => state.connectionStatus)
+  const statusLabel =
+    connectionStatus === 'connected'
+      ? 'Connected'
+      : connectionStatus === 'reconnecting'
+        ? 'Reconnecting'
+        : 'Disconnected'
+  const statusColor =
+    connectionStatus === 'connected'
+      ? 'text-emerald-300'
+      : connectionStatus === 'reconnecting'
+        ? 'text-amber-300'
+        : 'text-slate-400'
+
   return (
     <header className="flex items-center justify-between border-b border-slate-800 px-5 py-4 sm:px-8">
       <Link to="/" className="text-lg font-semibold tracking-tight">
         SyncBoard
       </Link>
-      <span className="max-w-[50%] truncate text-sm text-slate-400">{workspaceName}</span>
+      <div className="flex items-center gap-3">
+        <span className="hidden max-w-[35vw] truncate text-sm text-slate-400 sm:inline">
+          {workspaceName}
+        </span>
+        <span
+          className={`flex items-center gap-1.5 text-xs ${statusColor}`}
+          role="status"
+          aria-live="polite"
+        >
+          <span
+            className={`h-1.5 w-1.5 rounded-full ${
+              connectionStatus === 'connected'
+                ? 'bg-emerald-400'
+                : connectionStatus === 'reconnecting'
+                  ? 'animate-pulse bg-amber-400'
+                  : 'bg-slate-500'
+            }`}
+          />
+          {statusLabel}
+        </span>
+      </div>
     </header>
   )
 }
@@ -96,6 +158,69 @@ export function BoardsPage() {
       })
     return () => {
       active = false
+    }
+  }, [workspaceId])
+
+  useEffect(() => {
+    const socket = getRealtimeSocket()
+    let joining = false
+    let joined = false
+    const joinRoom = async () => {
+      if (!socket.connected || joining || joined) return
+      joining = true
+      try {
+        const result = await joinWorkspaceRoom(socket, workspaceId)
+        if (!result.ok) {
+          setError(result.error ?? 'Workspace live updates are unavailable.')
+          return
+        }
+        joined = true
+      } catch {
+        setError('Unable to join live workspace updates. Reconnecting…')
+      } finally {
+        joining = false
+      }
+    }
+    const handleConnect = () => {
+      joined = false
+      void joinRoom()
+    }
+    const handleDisconnect = () => {
+      joined = false
+    }
+    const handleBoardCreated = (event: { workspaceId: string; data?: RealtimeBoardSummary }) => {
+      if (event.workspaceId !== workspaceId || !event.data) return
+      setBoards((current) =>
+        current.some((board) => board.id === event.data!.id)
+          ? current
+          : [...current, event.data!].sort((a, b) => a.position - b.position),
+      )
+    }
+    const handleBoardUpdated = (event: { workspaceId: string; data?: RealtimeBoardSummary }) => {
+      if (event.workspaceId !== workspaceId || !event.data) return
+      setBoards((current) =>
+        current.map((board) => (board.id === event.data!.id ? event.data! : board)),
+      )
+    }
+    const handleBoardDeleted = (event: { workspaceId: string; entityId: string }) => {
+      if (event.workspaceId !== workspaceId) return
+      setBoards((current) => current.filter((board) => board.id !== event.entityId))
+    }
+
+    socket.on('connect', handleConnect)
+    socket.on('disconnect', handleDisconnect)
+    socket.on('board:created', handleBoardCreated)
+    socket.on('board:updated', handleBoardUpdated)
+    socket.on('board:deleted', handleBoardDeleted)
+    if (socket.connected) void joinRoom()
+
+    return () => {
+      socket.off('connect', handleConnect)
+      socket.off('disconnect', handleDisconnect)
+      socket.off('board:created', handleBoardCreated)
+      socket.off('board:updated', handleBoardUpdated)
+      socket.off('board:deleted', handleBoardDeleted)
+      socket.emit('workspace:leave', { workspaceId })
     }
   }, [workspaceId])
 
@@ -325,6 +450,7 @@ export function BoardsPage() {
             </p>
           </div>
         )}
+        {workspaceId && <ActivityFeed workspaceId={workspaceId} />}
       </div>
     </main>
   )
@@ -377,15 +503,58 @@ function optimisticMove(
   }
 }
 
+function upsertRealtimeCard(
+  board: BoardDetails,
+  card: BoardCard | RealtimeCardSummary,
+  force = false,
+): BoardDetails {
+  const normalizedCard: BoardCard = {
+    ...card,
+    assigneeId: card.assigneeId ?? null,
+    assignee: card.assignee ?? null,
+    dueDate: card.dueDate ?? null,
+  }
+  const existingCard = board.lists
+    .flatMap((list) => list.cards)
+    .find((existing) => existing.id === normalizedCard.id)
+  if (
+    existingCard &&
+    (existingCard.version >= normalizedCard.version ||
+      (!force && (existingCard.syncStatus === 'pending' || existingCard.syncStatus === 'conflict')))
+  ) {
+    return board
+  }
+
+  const lists = board.lists.map((list) => ({
+    ...list,
+    cards: list.cards.filter((existing) => existing.id !== normalizedCard.id),
+  }))
+  const destination = lists.find((list) => list.id === normalizedCard.listId)
+  if (!destination) return board
+  destination.cards.push(normalizedCard)
+
+  return {
+    ...board,
+    lists: lists.map((list) => ({
+      ...list,
+      cards: [...list.cards]
+        .sort((left, right) => left.position - right.position)
+        .map((item, position) => ({ ...item, position })),
+    })),
+  }
+}
+
 interface CardDialogProps {
   card: BoardCard | null
   listTitle: string
   members: WorkspaceMember[]
   canEdit: boolean
   isSaving: boolean
+  conflictCard: BoardCard | null
   onClose: () => void
   onSave: (input: CardInput) => Promise<void>
   onDelete: () => Promise<void>
+  onReloadLatest: () => void
 }
 
 function CardDialog({
@@ -394,9 +563,11 @@ function CardDialog({
   members,
   canEdit,
   isSaving,
+  conflictCard,
   onClose,
   onSave,
   onDelete,
+  onReloadLatest,
 }: CardDialogProps) {
   const [title, setTitle] = useState(card?.title ?? '')
   const [description, setDescription] = useState(card?.description ?? '')
@@ -465,6 +636,19 @@ function CardDialog({
             ✕
           </button>
         </div>
+        {conflictCard && (
+          <div
+            role="alert"
+            className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-800/70 bg-amber-950/30 p-3"
+          >
+            <p className="text-sm text-amber-200">
+              This card was updated by another user. Your changes were not saved.
+            </p>
+            <button type="button" className={secondaryButton} onClick={onReloadLatest}>
+              Reload latest card
+            </button>
+          </div>
+        )}
         <form className="mt-6 space-y-4" onSubmit={(event) => void handleSubmit(event)}>
           <label className="block text-xs font-medium text-slate-300">
             Title
@@ -567,12 +751,20 @@ function CardDialog({
 
 export function BoardDetailPage() {
   const { workspaceId = '', boardId = '' } = useParams()
+  const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const searchCardId = searchParams.get('cardId')
+  const searchListId = searchParams.get('listId')
+  const focusedListKey = useRef('')
+  const user = useAuthStore((state) => state.user)
   const workspaces = useWorkspaceStore((state) => state.workspaces)
   const loadWorkspaces = useWorkspaceStore((state) => state.loadWorkspaces)
   const workspace = workspaces.find((item) => item.id === workspaceId)
+  const connectionStatus = useOfflineStore((state) => state.connectionStatus)
   const permissions = rolePermissions(workspace?.role)
   const [board, setBoard] = useState<BoardDetails | null>(null)
   const [members, setMembers] = useState<WorkspaceMember[]>([])
+  const [boardSource, setBoardSource] = useState<'live' | 'cached'>('live')
   const [loadedBoardKey, setLoadedBoardKey] = useState('')
   const requestKey = `${workspaceId}:${boardId}`
   const isLoading = loadedBoardKey !== requestKey
@@ -583,9 +775,15 @@ export function BoardDetailPage() {
   const [editingListTitle, setEditingListTitle] = useState('')
   const [modalListId, setModalListId] = useState<string | null>(null)
   const [activeCard, setActiveCard] = useState<BoardCard | null>(null)
+  const [conflictCard, setConflictCard] = useState<BoardCard | null>(null)
   const [isSavingCard, setIsSavingCard] = useState(false)
   const [draggedCardId, setDraggedCardId] = useState<string | null>(null)
   const [draggedListId, setDraggedListId] = useState<string | null>(null)
+  const selectedCard =
+    activeCard && board
+      ? (board.lists.flatMap((list) => list.cards).find((card) => card.id === activeCard.id) ??
+        activeCard)
+      : activeCard
 
   useEffect(() => {
     void loadWorkspaces()
@@ -594,11 +792,17 @@ export function BoardDetailPage() {
   useEffect(() => {
     if (!workspaceId || !boardId) return
     let active = true
-    void Promise.all([fetchBoard(workspaceId, boardId), fetchWorkspaceMembers(workspaceId)])
-      .then(([nextBoard, nextMembers]) => {
+    void Promise.all([
+      fetchBoard(workspaceId, boardId),
+      fetchWorkspaceMembers(workspaceId).catch(() => []),
+      user ? getOfflineOperations(user.id) : Promise.resolve([]),
+    ])
+      .then(([nextBoard, nextMembers, operations]) => {
         if (!active) return
-        setBoard(nextBoard)
+        const mergedBoard = applyOfflineOperations(nextBoard, operations)
+        setBoard(mergedBoard)
         setMembers(nextMembers)
+        setBoardSource(useOfflineStore.getState().connectionStatus === 'online' ? 'live' : 'cached')
         setError(null)
       })
       .catch((cause: unknown) => {
@@ -610,7 +814,339 @@ export function BoardDetailPage() {
     return () => {
       active = false
     }
-  }, [workspaceId, boardId, requestKey])
+  }, [workspaceId, boardId, requestKey, user])
+
+  useEffect(() => {
+    if (!board || !user) return
+    void cacheBoard(user.id, workspaceId, board).catch((cause: unknown) => {
+      useOfflineStore
+        .getState()
+        .setStorageError(cause instanceof Error ? cause.message : 'Unable to cache this board.')
+    })
+  }, [board, user, workspaceId])
+
+  useEffect(() => {
+    if (!board) return
+    if (searchCardId) {
+      const card = board.lists
+        .flatMap((list) => list.cards)
+        .find((item) => item.id === searchCardId)
+      if (!card || activeCard?.id === card.id) return
+      const frame = window.requestAnimationFrame(() => {
+        setModalListId(card.listId)
+        setActiveCard(card)
+      })
+      return () => window.cancelAnimationFrame(frame)
+    }
+    if (searchListId) {
+      const focusKey = `${boardId}:${searchListId}`
+      if (focusedListKey.current === focusKey) return
+      const frame = window.requestAnimationFrame(() => {
+        const element = document.getElementById(`board-list-${searchListId}`)
+        if (!element) return
+        element.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' })
+        focusedListKey.current = focusKey
+      })
+      return () => window.cancelAnimationFrame(frame)
+    }
+  }, [activeCard?.id, board, boardId, searchCardId, searchListId])
+
+  useEffect(() => {
+    if (!user) return
+    const handleOfflineBoardUpdate = (event: Event) => {
+      const detail = (event as CustomEvent<{ board: BoardDetails }>).detail
+      if (detail?.board.id !== boardId) return
+      setBoard(detail.board)
+      setBoardSource(useOfflineStore.getState().connectionStatus === 'online' ? 'live' : 'cached')
+      if (
+        activeCard &&
+        !detail.board.lists.flatMap((list) => list.cards).some((card) => card.id === activeCard.id)
+      ) {
+        setActiveCard(null)
+        setModalListId(null)
+      }
+    }
+    window.addEventListener('syncboard:offline-board-updated', handleOfflineBoardUpdate)
+    return () =>
+      window.removeEventListener('syncboard:offline-board-updated', handleOfflineBoardUpdate)
+  }, [activeCard, boardId, user])
+
+  useEffect(() => {
+    const socket = getRealtimeSocket()
+    let joining = false
+    let joined = false
+    const joinRooms = async () => {
+      if (!socket.connected || joining || joined) return
+      joining = true
+      try {
+        const workspaceResult = await joinWorkspaceRoom(socket, workspaceId)
+        if (!workspaceResult.ok) {
+          setError(workspaceResult.error ?? 'Workspace live updates are unavailable.')
+          return
+        }
+        const boardResult = await joinBoardRoom(socket, workspaceId, boardId)
+        if (!boardResult.ok) {
+          setError(boardResult.error ?? 'Board live updates are unavailable.')
+          return
+        }
+        joined = true
+        const [latestBoard, operations] = await Promise.all([
+          fetchBoard(workspaceId, boardId),
+          user ? getOfflineOperations(user.id) : Promise.resolve([]),
+        ])
+        setBoard(applyOfflineOperations(latestBoard, operations))
+        setBoardSource('live')
+      } catch {
+        setError('Unable to refresh live board data. Reconnecting…')
+      } finally {
+        joining = false
+      }
+    }
+    const handleConnect = () => {
+      joined = false
+      void joinRooms()
+    }
+    const handleDisconnect = () => {
+      joined = false
+    }
+    const matchesBoard = (event: { workspaceId: string; boardId: string }) =>
+      event.workspaceId === workspaceId && event.boardId === boardId
+    const handleBoardUpdated = (event: {
+      workspaceId: string
+      boardId: string
+      data?: RealtimeBoardSummary
+    }) => {
+      if (!matchesBoard(event) || !event.data) return
+      setBoard((current) => (current ? { ...current, ...event.data } : current))
+    }
+    const handleBoardDeleted = (event: {
+      workspaceId: string
+      boardId: string
+      entityId: string
+    }) => {
+      if (matchesBoard(event)) navigate(`/workspaces/${workspaceId}/boards`)
+    }
+    const handleListCreated = (event: {
+      workspaceId: string
+      boardId: string
+      data?: RealtimeListSummary
+    }) => {
+      if (!matchesBoard(event) || !event.data) return
+      setBoard((current) => {
+        if (!current || current.lists.some((list) => list.id === event.data!.id)) return current
+        const list: BoardList = { ...event.data!, cards: [] }
+        return {
+          ...current,
+          lists: [...current.lists, list].sort((left, right) => left.position - right.position),
+        }
+      })
+    }
+    const handleListUpdated = (event: {
+      workspaceId: string
+      boardId: string
+      data?: RealtimeListSummary
+    }) => {
+      if (!matchesBoard(event) || !event.data) return
+      setBoard((current) =>
+        current
+          ? {
+              ...current,
+              lists: current.lists.map((list) =>
+                list.id === event.data!.id ? { ...list, ...event.data } : list,
+              ),
+            }
+          : current,
+      )
+    }
+    const handleListDeleted = (event: {
+      workspaceId: string
+      boardId: string
+      entityId: string
+    }) => {
+      if (!matchesBoard(event)) return
+      setBoard((current) =>
+        current
+          ? {
+              ...current,
+              lists: current.lists
+                .filter((list) => list.id !== event.entityId)
+                .map((list, position) => ({ ...list, position })),
+            }
+          : current,
+      )
+      setModalListId((current) => (current === event.entityId ? null : current))
+      setActiveCard((current) => (current?.listId === event.entityId ? null : current))
+    }
+    const handleListsReordered = (event: {
+      workspaceId: string
+      boardId: string
+      data?: RealtimeListSummary[]
+    }) => {
+      if (!matchesBoard(event) || !event.data) return
+      setBoard((current) => {
+        if (!current) return current
+        const listsById = new Map(current.lists.map((list) => [list.id, list]))
+        return {
+          ...current,
+          lists: event.data!.flatMap((summary) => {
+            const existing = listsById.get(summary.id)
+            return existing ? [{ ...existing, ...summary }] : []
+          }),
+        }
+      })
+    }
+    const handleCardCreated = (event: {
+      workspaceId: string
+      boardId: string
+      data?: RealtimeCardSummary
+    }) => {
+      if (!matchesBoard(event) || !event.data) return
+      setBoard((current) => (current ? upsertRealtimeCard(current, event.data!) : current))
+    }
+    const handleCardUpdated = handleCardCreated
+    const handleCardMoved = handleCardCreated
+    const handleCardReordered = handleCardCreated
+    const handleCardDeleted = (event: {
+      workspaceId: string
+      boardId: string
+      entityId: string
+    }) => {
+      if (!matchesBoard(event)) return
+      setBoard((current) =>
+        current
+          ? {
+              ...current,
+              lists: current.lists.map((list) => ({
+                ...list,
+                cards: list.cards
+                  .filter(
+                    (card) =>
+                      card.id !== event.entityId ||
+                      card.syncStatus === 'pending' ||
+                      card.syncStatus === 'conflict',
+                  )
+                  .map((card, position) => ({ ...card, position })),
+              })),
+            }
+          : current,
+      )
+      setActiveCard((current) =>
+        current?.id === event.entityId &&
+        current.syncStatus !== 'pending' &&
+        current.syncStatus !== 'conflict'
+          ? null
+          : current,
+      )
+    }
+
+    socket.on('connect', handleConnect)
+    socket.on('disconnect', handleDisconnect)
+    socket.on('board:updated', handleBoardUpdated)
+    socket.on('board:deleted', handleBoardDeleted)
+    socket.on('list:created', handleListCreated)
+    socket.on('list:updated', handleListUpdated)
+    socket.on('list:deleted', handleListDeleted)
+    socket.on('list:reordered', handleListsReordered)
+    socket.on('card:created', handleCardCreated)
+    socket.on('card:updated', handleCardUpdated)
+    socket.on('card:deleted', handleCardDeleted)
+    socket.on('card:moved', handleCardMoved)
+    socket.on('card:reordered', handleCardReordered)
+    if (socket.connected) void joinRooms()
+
+    return () => {
+      socket.off('connect', handleConnect)
+      socket.off('disconnect', handleDisconnect)
+      socket.off('board:updated', handleBoardUpdated)
+      socket.off('board:deleted', handleBoardDeleted)
+      socket.off('list:created', handleListCreated)
+      socket.off('list:updated', handleListUpdated)
+      socket.off('list:deleted', handleListDeleted)
+      socket.off('list:reordered', handleListsReordered)
+      socket.off('card:created', handleCardCreated)
+      socket.off('card:updated', handleCardUpdated)
+      socket.off('card:deleted', handleCardDeleted)
+      socket.off('card:moved', handleCardMoved)
+      socket.off('card:reordered', handleCardReordered)
+      socket.emit('board:leave', { workspaceId, boardId })
+      socket.emit('workspace:leave', { workspaceId })
+    }
+  }, [workspaceId, boardId, navigate, user])
+
+  function isDefinitelyOffline(): boolean {
+    return (
+      (typeof navigator !== 'undefined' && !navigator.onLine) ||
+      useOfflineStore.getState().connectionStatus === 'offline'
+    )
+  }
+
+  async function saveCardOffline(input: CardInput, createOperationId?: string): Promise<void> {
+    if (!board || !user || !workspace) {
+      throw new Error('Offline card changes require a cached workspace and board.')
+    }
+
+    if (selectedCard) {
+      const currentCard = board.lists
+        .flatMap((list) => list.cards)
+        .find((card) => card.id === selectedCard.id)
+      if (!currentCard) throw new Error('This card is no longer available in the cached board.')
+      if (
+        input.assigneeId &&
+        input.assigneeId !== currentCard.assigneeId &&
+        input.assigneeId !== workspace.ownerId &&
+        !members.some((member) => member.userId === input.assigneeId)
+      ) {
+        throw new Error('Assignee information is not available offline. Reconnect and try again.')
+      }
+      const result = createOfflineUpdateOperation(
+        user.id,
+        workspaceId,
+        board,
+        currentCard,
+        input,
+        members,
+        workspace,
+      )
+      await enqueueOfflineOperation(result.operation)
+      setBoard((current) => (current ? upsertRealtimeCard(current, result.card, true) : current))
+      setActiveCard(result.card)
+    } else {
+      if (
+        input.assigneeId &&
+        input.assigneeId !== workspace.ownerId &&
+        !members.some((member) => member.userId === input.assigneeId)
+      ) {
+        throw new Error('Assignee information is not available offline. Reconnect and try again.')
+      }
+      if (!modalListId) throw new Error('Choose a list before creating a card.')
+      const result = createOfflineCard(
+        user.id,
+        workspaceId,
+        board,
+        modalListId,
+        input,
+        members,
+        workspace,
+        createOperationId,
+      )
+      await enqueueOfflineOperation(result.operation)
+      setBoard((current) =>
+        current
+          ? {
+              ...current,
+              lists: current.lists.map((list) =>
+                list.id === modalListId ? { ...list, cards: [...list.cards, result.card] } : list,
+              ),
+            }
+          : current,
+      )
+      setActiveCard(result.card)
+    }
+
+    setBoardSource('cached')
+    setError(null)
+    if (user) void useOfflineStore.getState().refreshQueue(user.id)
+  }
 
   async function handleAddList(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -666,23 +1202,32 @@ export function BoardDetailPage() {
     if (!board || !modalListId) return
     setIsSavingCard(true)
     setError(null)
+    setConflictCard(null)
+    const createOperationId = selectedCard ? undefined : crypto.randomUUID()
     try {
-      if (activeCard) {
-        const updated = await updateCard(workspaceId, boardId, activeCard.id, input)
-        setBoard((current) =>
-          current
-            ? {
-                ...current,
-                lists: current.lists.map((list) => ({
-                  ...list,
-                  cards: list.cards.map((card) => (card.id === updated.id ? updated : card)),
-                })),
-              }
-            : current,
+      if (isDefinitelyOffline()) {
+        await saveCardOffline(input, createOperationId)
+        return
+      }
+
+      if (selectedCard) {
+        const updated = await updateCard(
+          workspaceId,
+          boardId,
+          selectedCard.id,
+          input,
+          selectedCard.version,
         )
+        setBoard((current) => (current ? upsertRealtimeCard(current, updated, true) : current))
         setActiveCard(updated)
       } else {
-        const created = await createCard(workspaceId, boardId, modalListId, input)
+        const created = await createCard(
+          workspaceId,
+          boardId,
+          modalListId,
+          input,
+          createOperationId,
+        )
         setBoard((current) =>
           current
             ? {
@@ -701,34 +1246,82 @@ export function BoardDetailPage() {
         setActiveCard(created)
       }
     } catch (cause) {
-      setError(getBoardErrorMessage(cause))
+      if (cause instanceof BoardApiError && cause.status === 409 && cause.currentCard) {
+        setConflictCard(cause.currentCard)
+      } else if (isTransientApiFailure(cause)) {
+        try {
+          await saveCardOffline(input, createOperationId)
+        } catch (offlineError) {
+          setError(getBoardErrorMessage(offlineError))
+        }
+      } else {
+        setError(getBoardErrorMessage(cause))
+      }
     } finally {
       setIsSavingCard(false)
     }
   }
 
   async function handleDeleteCard() {
-    if (!activeCard || !window.confirm(`Delete "${activeCard.title}"?`)) return
+    if (!selectedCard || !window.confirm(`Delete "${selectedCard.title}"?`)) return
     setError(null)
+    setConflictCard(null)
+
+    const queueDelete = async () => {
+      if (!board || !user) throw new Error('Offline card changes require a cached board.')
+      const currentCard = board?.lists
+        .flatMap((list) => list.cards)
+        .find((card) => card.id === selectedCard.id)
+      if (!currentCard) throw new Error('This card is no longer available in the cached board.')
+      const result = createOfflineDeleteOperation(user.id, workspaceId, board, currentCard)
+      await enqueueOfflineOperation(result.operation)
+      setBoard(result.board)
+      setBoardSource('cached')
+      setActiveCard(null)
+      setModalListId(null)
+      void useOfflineStore.getState().refreshQueue(user.id)
+    }
+
     try {
-      await deleteCard(workspaceId, boardId, activeCard.id)
-      setBoard((current) =>
-        current
-          ? {
-              ...current,
-              lists: current.lists.map((list) => ({
-                ...list,
-                cards: list.cards
-                  .filter((card) => card.id !== activeCard.id)
-                  .map((card, position) => ({ ...card, position })),
-              })),
-            }
-          : current,
+      if (isDefinitelyOffline()) {
+        await queueDelete()
+        return
+      }
+
+      const updatedCards = await deleteCard(
+        workspaceId,
+        boardId,
+        selectedCard.id,
+        selectedCard.version,
       )
+      setBoard((current) => {
+        if (!current) return current
+        const withoutDeleted = {
+          ...current,
+          lists: current.lists.map((list) => ({
+            ...list,
+            cards: list.cards.filter((card) => card.id !== selectedCard.id),
+          })),
+        }
+        return updatedCards.reduce(
+          (nextBoard, card) => upsertRealtimeCard(nextBoard, card),
+          withoutDeleted,
+        )
+      })
       setActiveCard(null)
       setModalListId(null)
     } catch (cause) {
-      setError(getBoardErrorMessage(cause))
+      if (cause instanceof BoardApiError && cause.status === 409 && cause.currentCard) {
+        setConflictCard(cause.currentCard)
+      } else if (isTransientApiFailure(cause)) {
+        try {
+          await queueDelete()
+        } catch (offlineError) {
+          setError(getBoardErrorMessage(offlineError))
+        }
+      } else {
+        setError(getBoardErrorMessage(cause))
+      }
     }
   }
 
@@ -746,6 +1339,8 @@ export function BoardDetailPage() {
       list.cards.some((card) => card.id === draggedCardId),
     )
     if (!targetList || !sourceList) return
+    const draggedCard = sourceList.cards.find((card) => card.id === draggedCardId)
+    if (!draggedCard) return
     const remaining = targetList.cards.filter((card) => card.id !== draggedCardId)
     let position = targetCardId
       ? remaining.findIndex((card) => card.id === targetCardId)
@@ -755,10 +1350,82 @@ export function BoardDetailPage() {
     setBoard(next)
     setDraggedCardId(null)
     setError(null)
+    setConflictCard(null)
+
+    const queueMove = async () => {
+      if (!user) throw new Error('Offline card changes require an active local session.')
+      const result = createOfflineMoveOperation(
+        user.id,
+        workspaceId,
+        snapshot,
+        draggedCardId,
+        listId,
+        position,
+      )
+      if (!result) throw new Error('This card is no longer available in the cached board.')
+      await enqueueOfflineOperation(result.operation)
+      setBoard(result.board)
+      setBoardSource('cached')
+      void useOfflineStore.getState().refreshQueue(user.id)
+    }
+
     try {
-      await moveCard(workspaceId, boardId, draggedCardId, listId, position)
+      if (isDefinitelyOffline()) {
+        await queueMove()
+        return
+      }
+
+      const updatedCards = await moveCard(
+        workspaceId,
+        boardId,
+        draggedCardId,
+        listId,
+        position,
+        draggedCard.version,
+      )
+      setBoard((current) =>
+        current
+          ? updatedCards.reduce(
+              (nextBoard, card) => upsertRealtimeCard(nextBoard, card, true),
+              current,
+            )
+          : current,
+      )
     } catch (cause) {
-      setBoard(snapshot)
+      if (cause instanceof BoardApiError && cause.status === 409 && cause.currentCard) {
+        const latestCard = cause.currentCard
+        setBoard((current) => (current ? upsertRealtimeCard(current, latestCard, true) : snapshot))
+        setConflictCard(latestCard)
+      } else if (isTransientApiFailure(cause)) {
+        try {
+          await queueMove()
+        } catch (offlineError) {
+          setBoard(snapshot)
+          setError(getBoardErrorMessage(offlineError))
+        }
+      } else {
+        setBoard(snapshot)
+        setError(getBoardErrorMessage(cause))
+      }
+    }
+  }
+
+  async function handleReloadLatestCard() {
+    if (!conflictCard) return
+    setError(null)
+    try {
+      const latestBoard = await fetchBoard(workspaceId, boardId)
+      setBoard(latestBoard)
+      if (selectedCard?.id === conflictCard.id) {
+        const latestCard =
+          latestBoard.lists
+            .flatMap((list) => list.cards)
+            .find((card) => card.id === conflictCard.id) ?? null
+        setActiveCard(latestCard)
+        setModalListId(latestCard?.listId ?? null)
+      }
+      setConflictCard(null)
+    } catch (cause) {
       setError(getBoardErrorMessage(cause))
     }
   }
@@ -824,7 +1491,7 @@ export function BoardDetailPage() {
     )
   }
 
-  const cardForModal = activeCard
+  const cardForModal = selectedCard
   const modalListTitle = board.lists.find((list) => list.id === modalListId)?.title ?? 'Card'
 
   return (
@@ -848,6 +1515,14 @@ export function BoardDetailPage() {
             <p className="mt-2 max-w-3xl text-sm text-slate-400">
               {board.description || 'Plan, prioritize, and move work forward.'}
             </p>
+            {(boardSource === 'cached' || connectionStatus === 'offline') && (
+              <p
+                role="status"
+                className="mt-3 inline-flex rounded-full border border-amber-800/70 bg-amber-950/30 px-3 py-1 text-xs text-amber-200"
+              >
+                Cached board · offline changes will sync when connected
+              </p>
+            )}
           </div>
           {permissions.manageLists && (
             <button
@@ -862,6 +1537,19 @@ export function BoardDetailPage() {
         {error && (
           <div className="mt-5 max-w-3xl">
             <AuthError message={error} />
+          </div>
+        )}
+        {conflictCard && !selectedCard && (
+          <div
+            role="alert"
+            className="mt-5 flex max-w-3xl flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-800/70 bg-amber-950/30 p-3"
+          >
+            <p className="text-sm text-amber-200">
+              This card was updated by another user. Your changes were not saved.
+            </p>
+            <button type="button" className={secondaryButton} onClick={handleReloadLatestCard}>
+              Reload latest card
+            </button>
           </div>
         )}
         {isCreatingList && (
@@ -904,6 +1592,7 @@ export function BoardDetailPage() {
             {board.lists.map((list) => (
               <section
                 key={list.id}
+                id={`board-list-${list.id}`}
                 className="w-[min(86vw,340px)] shrink-0 rounded-2xl border border-slate-800 bg-slate-900/60 p-3 sm:w-[320px]"
                 onDragOver={(event) => event.preventDefault()}
                 onDrop={(event) => {
@@ -999,6 +1688,23 @@ export function BoardDetailPage() {
                         }}
                       >
                         <span className="block font-medium leading-5">{card.title}</span>
+                        {card.syncStatus && (
+                          <span
+                            className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[10px] ${
+                              card.syncStatus === 'conflict'
+                                ? 'bg-rose-950/70 text-rose-200'
+                                : card.syncStatus === 'failed'
+                                  ? 'bg-rose-950/70 text-rose-200'
+                                  : 'bg-amber-950/70 text-amber-200'
+                            }`}
+                          >
+                            {card.syncStatus === 'conflict'
+                              ? 'Conflict'
+                              : card.syncStatus === 'failed'
+                                ? 'Sync failed'
+                                : 'Pending sync'}
+                          </span>
+                        )}
                         {card.description && (
                           <span className="mt-2 line-clamp-2 block text-xs leading-5 text-slate-400">
                             {card.description}
@@ -1048,22 +1754,30 @@ export function BoardDetailPage() {
             ))}
           </div>
         )}
+        <ActivityFeed workspaceId={workspaceId} boardId={boardId} />
       </div>
 
       {modalListId && (
         <CardDialog
-          key={activeCard?.id ?? `new-${modalListId}`}
+          key={`${selectedCard?.id ?? `new-${modalListId}`}:${selectedCard?.version ?? 'new'}`}
           card={cardForModal}
           listTitle={modalListTitle}
           members={members}
           canEdit={permissions.manageCards}
           isSaving={isSavingCard}
+          conflictCard={conflictCard}
           onClose={() => {
             setModalListId(null)
             setActiveCard(null)
+            if (searchParams.has('cardId')) {
+              const nextParams = new URLSearchParams(searchParams)
+              nextParams.delete('cardId')
+              setSearchParams(nextParams, { replace: true })
+            }
           }}
           onSave={handleSaveCard}
           onDelete={handleDeleteCard}
+          onReloadLatest={handleReloadLatestCard}
         />
       )}
     </main>

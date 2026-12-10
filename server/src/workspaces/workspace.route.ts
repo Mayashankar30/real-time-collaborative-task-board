@@ -21,6 +21,7 @@ import {
   revokeWorkspaceInvitationController,
   updateWorkspaceController,
 } from '../controllers/workspace.controller.js'
+import { listWorkspaceActivitiesController } from '../controllers/activity.controller.js'
 
 export function createWorkspaceRouter(
   invitationMailer: WorkspaceInvitationMailer = sendWorkspaceInvitationEmail,
@@ -32,6 +33,7 @@ export function createWorkspaceRouter(
   router.post('/', requireTrustedOrigin, createWorkspaceController)
 
   router.use('/:workspaceId', loadWorkspaceAccess)
+  router.get('/:workspaceId/activities', listWorkspaceActivitiesController)
   router.use('/:workspaceId/boards', boardRouter)
   router.get('/:workspaceId', getWorkspaceController)
   router.patch(

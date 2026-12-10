@@ -453,7 +453,12 @@ export async function changeWorkspaceMemberRole(
 
   member.role = newRole
   await member.save()
-  return { id: member._id.toString(), role: member.role }
+  return {
+    id: member._id.toString(),
+    role: member.role,
+    userId: member.userId?.toString() ?? null,
+    updatedAt: member.updatedAt.toISOString(),
+  }
 }
 
 export async function removeWorkspaceMember(
@@ -461,12 +466,15 @@ export async function removeWorkspaceMember(
   ownerId: string,
   memberId: string,
   actorRole: WorkspaceRole,
-): Promise<void> {
+): Promise<{
+  userId: string | null
+  unassignedCards: Array<{ cardId: string; boardId: string; title: string; version: number }>
+}> {
   if (memberId === ownerId) {
     throw new ApiError(403, 'The workspace Owner cannot be removed.')
   }
 
-  await withMongoTransaction(async (session) => {
+  return withMongoTransaction(async (session) => {
     const member = await WorkspaceMember.findOne({
       _id: memberId,
       workspaceId,
@@ -481,25 +489,81 @@ export async function removeWorkspaceMember(
       throw new ApiError(403, 'You do not have permission to remove this member.')
     }
 
+    let unassignedCards: Array<{
+      cardId: string
+      boardId: string
+      title: string
+      version: number
+    }> = []
     if (member.userId) {
       const boards = await Board.find({ workspaceId }).select('_id').session(session).lean()
       const boardIds = boards.map((board) => board._id)
       const lists = boardIds.length
         ? await List.find({ boardId: { $in: boardIds } })
-            .select('_id')
+            .select('_id boardId')
             .session(session)
             .lean()
         : []
       const listIds = lists.map((list) => list._id)
       if (listIds.length) {
-        await Card.updateMany(
-          { listId: { $in: listIds }, assigneeId: member.userId },
-          { $set: { assigneeId: null } },
-          { session },
-        )
+        const assignedCards = await Card.find({
+          listId: { $in: listIds },
+          assigneeId: member.userId,
+        })
+          .select('_id title listId version')
+          .session(session)
+          .lean()
+        if (assignedCards.length) {
+          const now = new Date()
+          const result = await Card.bulkWrite(
+            assignedCards.map((card) => {
+              const version = card.version ?? 1
+              return {
+                updateOne: {
+                  filter: {
+                    _id: card._id,
+                    assigneeId: member.userId,
+                    ...(version === 1
+                      ? { $or: [{ version: 1 }, { version: { $exists: false } }] }
+                      : { version }),
+                  },
+                  update: {
+                    $set: {
+                      assigneeId: null,
+                      version: version + 1,
+                      updatedAt: now,
+                    },
+                  },
+                },
+              }
+            }),
+            { session },
+          )
+          if (result.matchedCount !== assignedCards.length) {
+            throw new ApiError(409, 'Card assignments changed while removing this member.')
+          }
+          const boardIdByListId = new Map(
+            lists.map((list) => [list._id.toString(), list.boardId.toString()]),
+          )
+          unassignedCards = assignedCards.flatMap((card) => {
+            const boardId = boardIdByListId.get(card.listId.toString())
+            return boardId
+              ? [
+                  {
+                    cardId: card._id.toString(),
+                    boardId,
+                    title: card.title,
+                    version: (card.version ?? 1) + 1,
+                  },
+                ]
+              : []
+          })
+        }
       }
     }
 
+    const userId = member.userId?.toString() ?? null
     await member.deleteOne({ session })
+    return { userId, unassignedCards }
   })
 }

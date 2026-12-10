@@ -19,3 +19,7 @@ pnpm-debug.log*
 Thumbs.db
 .vscode/*
 !.vscode/extensions.json
+
+# Generated isolated load-test fixtures and reports
+load-tests/data/
+load-tests/results/

@@ -1,7 +1,9 @@
+import { createServer } from 'node:http'
 import { app } from './app.js'
 import { env } from './config/env.js'
 import { connectMongo, disconnectMongo } from './database/mongo.connection.js'
 import { initializeModels } from './models/index.js'
+import { attachSocketServer } from './realtime/socket.server.js'
 
 async function startServer() {
   try {
@@ -15,7 +17,9 @@ async function startServer() {
     return
   }
 
-  const server = app.listen(env.PORT, () => {
+  const server = createServer(app)
+  const io = attachSocketServer(server)
+  server.listen(env.PORT, () => {
     console.info(`SyncBoard API listening on http://localhost:${env.PORT}`)
   })
 
@@ -25,12 +29,7 @@ async function startServer() {
   })
 
   const shutdown = () => {
-    server.close((error) => {
-      if (error) {
-        console.error('Failed to close the SyncBoard API server cleanly.')
-        process.exitCode = 1
-      }
-
+    io.close(() => {
       void disconnectMongo().catch(() => {
         console.error('Failed to close the MongoDB connection cleanly.')
         process.exitCode = 1

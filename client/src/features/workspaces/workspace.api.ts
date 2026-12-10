@@ -1,4 +1,14 @@
 import { z } from 'zod'
+import { useAuthStore } from '../auth/auth.store'
+import { fetchApi, isTransientApiFailure } from '../offline/api-connectivity'
+import {
+  cacheWorkspaces,
+  cacheWorkspaceMembers,
+  getCachedWorkspaces,
+  getCachedWorkspaceMembers,
+  purgeWorkspaceCache,
+} from '../offline/offline.database'
+import { useOfflineStore } from '../offline/offline.store'
 
 const workspaceRoleSchema = z.enum(['Owner', 'Admin', 'Member', 'Viewer'])
 const memberRoleSchema = z.enum(['Admin', 'Member', 'Viewer'])
@@ -66,7 +76,7 @@ async function request<T>(
   schema: z.ZodType<T> | null,
   options: { method?: string; body?: object } = {},
 ): Promise<T | undefined> {
-  const response = await fetch(path, {
+  const response = await fetchApi(path, {
     method: options.method ?? 'GET',
     credentials: 'include',
     headers: options.body ? { 'Content-Type': 'application/json' } : undefined,
@@ -108,8 +118,47 @@ const memberResponse = z.object({
 })
 
 export async function fetchWorkspaces(): Promise<Workspace[]> {
-  const result = await request('/api/workspaces', workspaceListResponse)
-  return result!.workspaces
+  const userId = useAuthStore.getState().user?.id
+  try {
+    const result = await request('/api/workspaces', workspaceListResponse)
+    if (userId) {
+      try {
+        const previous = await getCachedWorkspaces(userId)
+        const nextWorkspaces = result!.workspaces
+        if (previous) {
+          const currentIds = new Set(nextWorkspaces.map((workspace) => workspace.id))
+          await Promise.all(
+            previous
+              .filter((workspace) => !currentIds.has(workspace.id))
+              .map((workspace) => purgeWorkspaceCache(userId, workspace.id)),
+          )
+        }
+        await cacheWorkspaces(userId, nextWorkspaces)
+        useOfflineStore.getState().setStorageError(null)
+      } catch (error) {
+        useOfflineStore
+          .getState()
+          .setStorageError(error instanceof Error ? error.message : 'Unable to cache workspaces.')
+      }
+    }
+    return result!.workspaces
+  } catch (error) {
+    if (userId && isOfflineApiError(error)) {
+      try {
+        const cached = await getCachedWorkspaces(userId)
+        if (cached) return cached
+      } catch (storageError) {
+        useOfflineStore
+          .getState()
+          .setStorageError(
+            storageError instanceof Error
+              ? storageError.message
+              : 'Unable to read cached workspaces.',
+          )
+      }
+    }
+    throw error
+  }
 }
 
 export async function createWorkspaceRequest(input: {
@@ -143,11 +192,42 @@ export async function deleteWorkspaceRequest(workspaceId: string): Promise<void>
 }
 
 export async function fetchWorkspaceMembers(workspaceId: string): Promise<WorkspaceMember[]> {
-  const result = await request(
-    `/api/workspaces/${encodeURIComponent(workspaceId)}/members`,
-    membersResponse,
-  )
-  return result!.members
+  const userId = useAuthStore.getState().user?.id
+  try {
+    const result = await request(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/members`,
+      membersResponse,
+    )
+    if (userId) {
+      try {
+        await cacheWorkspaceMembers(userId, workspaceId, result!.members)
+        useOfflineStore.getState().setStorageError(null)
+      } catch (error) {
+        useOfflineStore
+          .getState()
+          .setStorageError(error instanceof Error ? error.message : 'Unable to cache members.')
+      }
+    }
+    return result!.members
+  } catch (error) {
+    if (userId && isOfflineApiError(error)) {
+      try {
+        const cached = await getCachedWorkspaceMembers(userId, workspaceId)
+        if (cached) return cached
+      } catch (storageError) {
+        useOfflineStore
+          .getState()
+          .setStorageError(
+            storageError instanceof Error ? storageError.message : 'Unable to read cached members.',
+          )
+      }
+    }
+    throw error
+  }
+}
+
+function isOfflineApiError(error: unknown): boolean {
+  return isTransientApiFailure(error) || (error instanceof WorkspaceApiError && error.status >= 500)
 }
 
 export async function fetchWorkspaceInvitations(

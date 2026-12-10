@@ -40,5 +40,6 @@ const boardSchema = new mongoose.Schema(
 )
 
 boardSchema.index({ workspaceId: 1, position: 1 }, { name: 'boards_workspace_position' })
+boardSchema.index({ name: 'text', description: 'text' }, { name: 'boards_text_search' })
 
 export const Board = mongoose.models.Board ?? mongoose.model('Board', boardSchema)

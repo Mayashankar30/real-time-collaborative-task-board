@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 const objectIdSchema = z.string().regex(/^[\da-f]{24}$/i)
+const expectedVersionSchema = z.number().int().positive()
 const prioritySchema = z.enum(['Low', 'Medium', 'High', 'Urgent'])
 const labelsSchema = z
   .array(z.string().trim().min(1).max(32))
@@ -57,22 +58,36 @@ export const createCardSchema = cardFieldsSchema
     dueDate: z.string().datetime().nullable().default(null),
     priority: prioritySchema.default('Medium'),
     labels: labelsSchema.default([]),
+    clientMutationId: z.string().uuid().optional(),
   })
   .strict()
 
 export const updateCardSchema = cardFieldsSchema
   .partial()
+  .extend({ expectedVersion: expectedVersionSchema })
   .strict()
-  .refine((input) => Object.keys(input).length > 0, {
-    message: 'At least one card field must be provided.',
-  })
+  .refine(
+    (input) =>
+      input.title !== undefined ||
+      input.description !== undefined ||
+      input.assigneeId !== undefined ||
+      input.dueDate !== undefined ||
+      input.priority !== undefined ||
+      input.labels !== undefined,
+    {
+      message: 'At least one card field must be provided.',
+    },
+  )
 
 export const moveCardSchema = z
   .object({
     listId: objectIdSchema,
     position: z.number().int().min(0),
+    expectedVersion: expectedVersionSchema,
   })
   .strict()
+
+export const deleteCardSchema = z.object({ expectedVersion: expectedVersionSchema }).strict()
 
 export const reorderCardsSchema = z
   .object({

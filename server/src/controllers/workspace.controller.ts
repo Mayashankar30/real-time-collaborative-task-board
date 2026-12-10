@@ -25,6 +25,14 @@ import {
   invitationTokenSchema,
   updateWorkspaceSchema,
 } from '../workspaces/workspace.schemas.js'
+import {
+  notifyWorkspaceRoleChanged,
+  revokeWorkspaceAccess,
+  revokeWorkspaceAccessForAll,
+} from '../realtime/socket.server.js'
+import { publishCollaborationActivity } from '../services/collaboration.service.js'
+import { User } from '../models/user.model.js'
+import { Workspace } from '../models/workspace.model.js'
 
 function controller(
   action: (request: Request, response: Response) => Promise<void>,
@@ -111,6 +119,7 @@ export const updateWorkspaceController: RequestHandler = controller(async (reque
 export const deleteWorkspaceController: RequestHandler = controller(async (request, response) => {
   const access = getWorkspaceAccess(request)
   await deleteWorkspace(access.workspaceId, access.ownerId)
+  await revokeWorkspaceAccessForAll(access.workspaceId)
   response.status(204).end()
 })
 
@@ -151,6 +160,43 @@ export function createWorkspaceInvitationController(
       },
       sendEmail,
     )
+    let invitationNotifications: Array<{
+      recipientId: string
+      type: 'workspace.invitation'
+      message: string
+      relatedEntityId: string
+    }> = []
+    try {
+      const [recipient, workspace] = await Promise.all([
+        User.findOne({ email: invitation.email }).select('_id').lean(),
+        Workspace.findById(access.workspaceId).select('name').lean(),
+      ])
+      if (recipient && workspace) {
+        invitationNotifications = [
+          {
+            recipientId: recipient._id.toString(),
+            type: 'workspace.invitation',
+            message: `${actor.displayName} invited you to join “${workspace.name}”.`,
+            relatedEntityId: invitation.id,
+          },
+        ]
+      }
+    } catch (error) {
+      console.error(
+        `Could not prepare invitation notification (${error instanceof Error ? error.name : 'unknown error'}).`,
+      )
+    }
+    await publishCollaborationActivity({
+      eventKey: `workspace:member-invited:${invitation.id}`,
+      workspaceId: access.workspaceId,
+      actorId: actor.id,
+      actorName: actor.displayName,
+      action: 'workspace.member_invited',
+      targetType: 'member',
+      targetId: invitation.id,
+      details: 'invited a new workspace member',
+      notifications: invitationNotifications,
+    })
     response.status(201).json({ invitation })
   })
 }
@@ -180,18 +226,72 @@ export const changeWorkspaceMemberRoleController: RequestHandler = controller(
       access.role,
       input.role,
     )
-    response.status(200).json({ member })
+    if (member.userId) {
+      await notifyWorkspaceRoleChanged(access.workspaceId, member.userId, member.role)
+    }
+    const actor = getActor(request)
+    await publishCollaborationActivity({
+      eventKey: `workspace:role-changed:${member.id}:${member.updatedAt}`,
+      workspaceId: access.workspaceId,
+      actorId: actor.id,
+      actorName: actor.displayName,
+      action: 'workspace.role_changed',
+      targetType: 'member',
+      targetId: member.id,
+      details: `changed a member’s role to ${member.role}`,
+      notifications: member.userId
+        ? [
+            {
+              recipientId: member.userId,
+              type: 'workspace.role_changed',
+              message: `${actor.displayName} changed your workspace role to ${member.role}.`,
+              relatedEntityId: member.id,
+            },
+          ]
+        : [],
+    })
+    response.status(200).json({ member: { id: member.id, role: member.role } })
   },
 )
 
 export const removeWorkspaceMemberController: RequestHandler = controller(
   async (request, response) => {
     const access = getWorkspaceAccess(request)
-    await removeWorkspaceMember(
+    const actor = getActor(request)
+    const memberId = getObjectIdParam(request, 'memberId')
+    const result = await removeWorkspaceMember(
       access.workspaceId,
       access.ownerId,
-      getObjectIdParam(request, 'memberId'),
+      memberId,
       access.role,
+    )
+    await publishCollaborationActivity({
+      eventKey: `workspace:member-removed:${memberId}`,
+      workspaceId: access.workspaceId,
+      actorId: actor.id,
+      actorName: actor.displayName,
+      action: 'workspace.member_removed',
+      targetType: 'member',
+      targetId: memberId,
+      details: 'removed a workspace member',
+    })
+    if (result.userId) {
+      await revokeWorkspaceAccess(access.workspaceId, result.userId)
+    }
+    await Promise.all(
+      result.unassignedCards.map((card) =>
+        publishCollaborationActivity({
+          eventKey: `card:unassigned:${card.cardId}:v${card.version}`,
+          workspaceId: access.workspaceId,
+          boardId: card.boardId,
+          actorId: actor.id,
+          actorName: actor.displayName,
+          action: 'card.unassigned',
+          targetType: 'card',
+          targetId: card.cardId,
+          details: `unassigned “${card.title}” because its member was removed`,
+        }),
+      ),
     )
     response.status(204).end()
   },

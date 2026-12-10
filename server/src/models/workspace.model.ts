@@ -29,5 +29,6 @@ const workspaceSchema = new mongoose.Schema(
 )
 
 workspaceSchema.index({ ownerId: 1, createdAt: -1 }, { name: 'workspaces_owner_created' })
+workspaceSchema.index({ name: 'text', description: 'text' }, { name: 'workspaces_text_search' })
 
 export const Workspace = mongoose.models.Workspace ?? mongoose.model('Workspace', workspaceSchema)
