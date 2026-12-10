@@ -1,128 +1,76 @@
-<img width="1917" height="932" alt="Screenshot 2026-12-07 232748" src="https://github.com/user-attachments/assets/7300c114-fe57-482a-a7a0-1ffa09382e5a" />
+# SyncBoard
 
+SyncBoard is a real-time collaborative task management platform. This repository
+contains the initial application architecture; product features will be added in
+later phases.
 
+## Requirements
 
+- Node.js 22.13 or newer
+- npm 10 or newer
+- MongoDB 7.0 or newer, or a MongoDB Atlas cluster
 
-Here is the complete `README.md` ready to copy and paste directly (no extra formatting around the outer block, or use the copy button on the single block below):
+## Getting started
 
-```markdown
-# Real-Time Collaborative Task Board
-
-A full-stack, real-time collaborative Kanban and task management web application that enables teams to create boards, organize tasks across workflow stages, and see live updates instantly across connected clients.
-
-## Features
-
-- **Real-Time Synchronization:** Instant updates across all connected users when tasks or columns are created, updated, moved, or deleted.
-- **Drag-and-Drop Workflow:** Intuitive board and list management to move tasks across statuses (*To Do*, *In Progress*, *Done*).
-- **Collaborative Workspaces:** Multi-user board access with live presence and task assignment.
-- **Authentication & Authorization:** Secure user registration, login, and protected routes.
-- **Responsive UI:** Clean, modern interface built for both desktop and mobile screens.
-
-## Tech Stack
-
-- **Frontend:** React.js, Tailwind CSS, Vite
-- **Backend:** Node.js, Express.js
-- **Real-Time Engine:** Socket.IO / WebSockets
-- **Database:** MongoDB (Mongoose)
-- **Authentication:** JWT / NextAuth.js
-
-## Project Structure
-
-- `client/` — Frontend React application (`src/components`, `src/context`, `src/pages`, `src/main.jsx`)
-- `server/` — Backend Express & WebSocket server (`controllers`, `models`, `routes`, `server.js`)
-- `README.md` — Project documentation
-
-## Getting Started
-
-### Prerequisites
-
-- Node.js (v18 or higher)
-- npm or yarn
-- MongoDB (local instance or MongoDB Atlas URI)
-
-### Installation
-
-1. Clone the repository:
-   ```bash
-   git clone [https://github.com/Mayashankar30/real-time-collaborative-task-board.git](https://github.com/Mayashankar30/real-time-collaborative-task-board.git)
-   cd real-time-collaborative-task-board
-
-```
-
-2. Install server dependencies:
 ```bash
-cd server
 npm install
-
-```
-
-
-3. Install client dependencies:
-```bash
-cd ../client
-npm install
-
-```
-
-
-
-### Environment Variables
-
-Create a `.env` file in the `server/` directory:
-
-```env
-PORT=5000
-MONGO_URI=your_mongodb_connection_string
-JWT_SECRET=your_jwt_secret_key
-CLIENT_URL=http://localhost:5173
-
-```
-
-Create a `.env` file in the `client/` directory:
-
-```env
-VITE_API_URL=http://localhost:5000
-
-```
-
-### Running the Application
-
-1. Start the backend server:
-```bash
-cd server
+Copy-Item server/.env.example server/.env
+Copy-Item client/.env.example client/.env
 npm run dev
-
 ```
 
+The client runs at <http://localhost:5173> and the API at
+<http://localhost:3001>. The API health check is available at
+<http://localhost:3001/health>; MongoDB readiness is checked at
+<http://localhost:3001/health/database>.
 
-2. Start the frontend development server:
-```bash
-cd client
-npm run dev
+The API connects to MongoDB before it starts listening. Set `MONGODB_URI` in
+`server/.env` to a local MongoDB URI or an Atlas connection string. Environment
+files are ignored by Git; never commit database credentials.
 
+## Workspace layout
+
+```text
+client/   React, TypeScript, Vite, and Tailwind CSS frontend
+server/   Express API, TypeScript, Mongoose models, and database connection
+shared/   Cross-workspace TypeScript contracts
 ```
 
+## MongoDB and data model
 
-3. Open `http://localhost:5173` in your browser.
+The server defines Mongoose schemas for users, workspaces, boards, lists, and
+cards. Relationships use MongoDB ObjectId references; email and common
+parent/position lookups have indexes. User records contain only `passwordHash`
+(excluded from normal queries); authentication and password hashing are not
+implemented in this phase.
 
-## Future Enhancements
+`withMongoTransaction` provides a reusable transaction boundary for future
+multi-document operations. MongoDB transactions require a replica set; Atlas
+clusters provide one, while a local standalone server must be configured as a
+single-node replica set before using transactions.
 
-* Role-based access control (Admin, Editor, Viewer)
-* Activity logs and task comment threads
-* Due date reminders and email notifications
-* File attachments and rich-text task descriptions
+### MongoDB Atlas
 
-## Author
+1. Create a cluster in MongoDB Atlas and create a database user.
+2. Add your development IP address to the Atlas IP access list.
+3. Use **Connect → Drivers** to copy the Node.js connection string.
+4. Put the string in `server/.env` as `MONGODB_URI`, replacing the database
+   name with `syncboard`. URL-encode special characters in the password.
+5. Keep the URI private and out of source control.
 
-**Maya Shankar**
+## Useful commands
 
-* GitHub: [@Mayashankar30](https://www.google.com/search?q=https://github.com/Mayashankar30)
-* Portfolio: [portfoli-one-black.vercel.app](https://portfoli-one-black.vercel.app/)
+| Command                | Description                            |
+| ---------------------- | -------------------------------------- |
+| `npm run dev`          | Start the client and API in watch mode |
+| `npm run dev:client`   | Start only the frontend                |
+| `npm run dev:server`   | Start only the API                     |
+| `npm run build`        | Build all workspaces                   |
+| `npm run lint`         | Run ESLint                             |
+| `npm run format:check` | Check formatting with Prettier         |
 
-## License
+## Environment
 
-This project is licensed under the MIT License.
-
-```
-
-```
+Copy the example files to `.env` in their respective workspaces and adjust
+values for your local setup. Environment files are ignored by Git; do not commit
+secrets.
