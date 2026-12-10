@@ -1,6 +1,6 @@
-import { model, models, Schema } from 'mongoose'
+import mongoose from 'mongoose'
 
-const boardSchema = new Schema(
+const boardSchema = new mongoose.Schema(
   {
     name: {
       type: String,
@@ -8,12 +8,12 @@ const boardSchema = new Schema(
       trim: true,
     },
     workspaceId: {
-      type: Schema.Types.ObjectId,
+      type: mongoose.Schema.Types.ObjectId,
       ref: 'Workspace',
       required: true,
     },
     createdBy: {
-      type: Schema.Types.ObjectId,
+      type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
       required: true,
     },
@@ -29,4 +29,4 @@ const boardSchema = new Schema(
 
 boardSchema.index({ workspaceId: 1, position: 1 }, { name: 'boards_workspace_position' })
 
-export const Board = models.Board ?? model('Board', boardSchema)
+export const Board = mongoose.models.Board ?? mongoose.model('Board', boardSchema)

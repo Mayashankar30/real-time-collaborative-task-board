@@ -11,6 +11,13 @@ const envSchema = z.object({
       (value) => value.startsWith('mongodb://') || value.startsWith('mongodb+srv://'),
       'MONGODB_URI must use mongodb:// or mongodb+srv://',
     ),
+  JWT_SECRET: z
+    .string()
+    .min(32)
+    .refine((secret) => !secret.toLowerCase().includes('change-this'), {
+      message: 'JWT_SECRET must be replaced with a unique random value.',
+    }),
+  COOKIE_SAME_SITE: z.enum(['lax', 'strict', 'none']).default('lax'),
 })
 
 const parsedEnv = envSchema.safeParse(process.env)

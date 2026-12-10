@@ -1,6 +1,6 @@
-import { model, models, Schema } from 'mongoose'
+import mongoose from 'mongoose'
 
-const cardSchema = new Schema(
+const cardSchema = new mongoose.Schema(
   {
     title: {
       type: String,
@@ -12,17 +12,17 @@ const cardSchema = new Schema(
       default: '',
     },
     listId: {
-      type: Schema.Types.ObjectId,
+      type: mongoose.Schema.Types.ObjectId,
       ref: 'List',
       required: true,
     },
     assigneeId: {
-      type: Schema.Types.ObjectId,
+      type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
       default: null,
     },
     createdBy: {
-      type: Schema.Types.ObjectId,
+      type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
       required: true,
     },
@@ -39,4 +39,4 @@ const cardSchema = new Schema(
 cardSchema.index({ listId: 1, position: 1 }, { name: 'cards_list_position' })
 cardSchema.index({ assigneeId: 1 }, { sparse: true, name: 'cards_assignee' })
 
-export const Card = models.Card ?? model('Card', cardSchema)
+export const Card = mongoose.models.Card ?? mongoose.model('Card', cardSchema)

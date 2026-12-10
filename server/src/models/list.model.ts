@@ -1,6 +1,6 @@
-import { model, models, Schema } from 'mongoose'
+import mongoose from 'mongoose'
 
-const listSchema = new Schema(
+const listSchema = new mongoose.Schema(
   {
     name: {
       type: String,
@@ -8,7 +8,7 @@ const listSchema = new Schema(
       trim: true,
     },
     boardId: {
-      type: Schema.Types.ObjectId,
+      type: mongoose.Schema.Types.ObjectId,
       ref: 'Board',
       required: true,
     },
@@ -24,4 +24,4 @@ const listSchema = new Schema(
 
 listSchema.index({ boardId: 1, position: 1 }, { name: 'lists_board_position' })
 
-export const List = models.List ?? model('List', listSchema)
+export const List = mongoose.models.List ?? mongoose.model('List', listSchema)

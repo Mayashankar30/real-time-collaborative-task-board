@@ -1,6 +1,6 @@
-import { model, models, Schema } from 'mongoose'
+import mongoose from 'mongoose'
 
-const workspaceSchema = new Schema(
+const workspaceSchema = new mongoose.Schema(
   {
     name: {
       type: String,
@@ -8,7 +8,7 @@ const workspaceSchema = new Schema(
       trim: true,
     },
     ownerId: {
-      type: Schema.Types.ObjectId,
+      type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
       required: true,
     },
@@ -18,4 +18,4 @@ const workspaceSchema = new Schema(
 
 workspaceSchema.index({ ownerId: 1, createdAt: -1 }, { name: 'workspaces_owner_created' })
 
-export const Workspace = models.Workspace ?? model('Workspace', workspaceSchema)
+export const Workspace = mongoose.models.Workspace ?? mongoose.model('Workspace', workspaceSchema)

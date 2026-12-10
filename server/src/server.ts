@@ -1,13 +1,15 @@
 import { app } from './app.js'
 import { env } from './config/env.js'
 import { connectMongo, disconnectMongo } from './database/mongo.connection.js'
+import { initializeModels } from './models/index.js'
 
 async function startServer() {
   try {
     await connectMongo()
+    await initializeModels()
   } catch {
     console.error(
-      'SyncBoard API startup aborted. Check MONGODB_URI, MongoDB availability, and network access.',
+      'SyncBoard API startup aborted. Check database availability, credentials, and network access.',
     )
     process.exitCode = 1
     return

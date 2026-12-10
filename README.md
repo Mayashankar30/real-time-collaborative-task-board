@@ -1,8 +1,8 @@
 # SyncBoard
 
-SyncBoard is a real-time collaborative task management platform. This repository
-contains the initial application architecture; product features will be added in
-later phases.
+SyncBoard is a real-time collaborative task management platform. This phase
+provides the application foundation and cookie-based authentication; task
+collaboration features will be added in later phases.
 
 ## Requirements
 
@@ -28,6 +28,15 @@ The API connects to MongoDB before it starts listening. Set `MONGODB_URI` in
 `server/.env` to a local MongoDB URI or an Atlas connection string. Environment
 files are ignored by Git; never commit database credentials.
 
+Generate a unique JWT signing secret before starting the API:
+
+```powershell
+node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'))"
+```
+
+Set the generated value as `JWT_SECRET` in `server/.env`. The example value is
+deliberately rejected until replaced.
+
 ## Workspace layout
 
 ```text
@@ -41,13 +50,27 @@ shared/   Cross-workspace TypeScript contracts
 The server defines Mongoose schemas for users, workspaces, boards, lists, and
 cards. Relationships use MongoDB ObjectId references; email and common
 parent/position lookups have indexes. User records contain only `passwordHash`
-(excluded from normal queries); authentication and password hashing are not
-implemented in this phase.
+(excluded from normal queries).
 
 `withMongoTransaction` provides a reusable transaction boundary for future
 multi-document operations. MongoDB transactions require a replica set; Atlas
 clusters provide one, while a local standalone server must be configured as a
 single-node replica set before using transactions.
+
+## Authentication
+
+| Method | Endpoint             | Purpose                                                                          |
+| ------ | -------------------- | -------------------------------------------------------------------------------- |
+| `POST` | `/api/auth/register` | Validate input, hash the password, create an account, and issue a session cookie |
+| `POST` | `/api/auth/login`    | Verify credentials and issue a session cookie                                    |
+| `POST` | `/api/auth/logout`   | Clear the session cookie                                                         |
+| `GET`  | `/api/auth/me`       | Return the current authenticated user                                            |
+
+JWTs are kept only in HTTP-only cookies; the frontend never stores tokens in
+browser storage. Cookies use `SameSite=Lax` by default and `Secure` in
+production. For a cross-site frontend/API deployment, configure
+`COOKIE_SAME_SITE=none`, HTTPS, and the exact trusted `CORS_ORIGIN`. Authentication
+mutations also validate the request origin and are rate limited.
 
 ### MongoDB Atlas
 
@@ -73,4 +96,4 @@ single-node replica set before using transactions.
 
 Copy the example files to `.env` in their respective workspaces and adjust
 values for your local setup. Environment files are ignored by Git; do not commit
-secrets.
+the MongoDB URI or JWT secret.

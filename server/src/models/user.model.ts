@@ -1,6 +1,6 @@
-import { model, models, Schema } from 'mongoose'
+import mongoose from 'mongoose'
 
-const userSchema = new Schema(
+const userSchema = new mongoose.Schema(
   {
     email: {
       type: String,
@@ -24,4 +24,4 @@ const userSchema = new Schema(
 
 userSchema.index({ email: 1 }, { unique: true, name: 'users_email_unique' })
 
-export const User = models.User ?? model('User', userSchema)
+export const User = mongoose.models.User ?? mongoose.model('User', userSchema)
