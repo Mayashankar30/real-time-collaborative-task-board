@@ -10,6 +10,92 @@ for planning work.
 - npm 10 or newer
 - MongoDB 7.0 or newer, or a MongoDB Atlas cluster
 
+
+##**Architecture**  
+
+-                  ┌──────────────────────────┐
+                 │         USERS            │
+                 │                          │
+                 │  Owner | Admin | Member   │
+                 │          Viewer          │
+                 └────────────┬─────────────┘
+                              │
+                              ▼
+                 ┌──────────────────────────┐
+                 │      REACT FRONTEND      │
+                 │                          │
+                 │ React + TypeScript       │
+                 │ Vite + Tailwind CSS      │
+                 │ Zustand + React Router   │
+                 │                          │
+                 │ Dashboard                │
+                 │ Workspace Management    │
+                 │ Boards, Lists & Cards    │
+                 │ Authentication           │
+                 └────────────┬─────────────┘
+                              │
+                  ┌───────────┴───────────┐
+                  │                       │
+                  ▼                       ▼
+          ┌───────────────┐      ┌────────────────┐
+          │ REST API      │      │ Socket.IO      │
+          │ HTTP Requests │      │ Real-Time      │
+          │               │      │ Communication  │
+          └───────┬───────┘      └────────┬───────┘
+                  │                       │
+                  └───────────┬───────────┘
+                              │
+                              ▼
+                 ┌──────────────────────────┐
+                 │     NODE.JS BACKEND      │
+                 │                          │
+                 │       Express.js         │
+                 │                          │
+                 │ Authentication           │
+                 │ Authorization / RBAC     │
+                 │ Workspace Services      │
+                 │ Board & Card Services   │
+                 │ Activity & Notifications │
+                 │ Conflict Resolution      │
+                 │ Validation & Middleware │
+                 └────────────┬─────────────┘
+                              │
+                              ▼
+                 ┌──────────────────────────┐
+                 │      MONGOOSE ORM        │
+                 │                          │
+                 │ Models & Schemas         │
+                 │ Database Operations      │
+                 │ Indexes & Transactions   │
+                 └────────────┬─────────────┘
+                              │
+                              ▼
+                 ┌──────────────────────────┐
+                 │       MONGODB            │
+                 │                          │
+                 │ Users                    │
+                 │ Workspaces               │
+                 │ Workspace Members        │
+                 │ Invitations              │
+                 │ Boards                   │
+                 │ Lists                    │
+                 │ Cards                    │
+                 │ Comments                 │
+                 │ Activities               │
+                 │ Notifications            │
+                 │ Board Events             │
+                 └──────────────────────────┘
+
+
+          ┌─────────────────────────────────┐
+          │        OFFLINE SYSTEM           │
+          │                                 │
+          │ IndexedDB                       │
+          │ Pending Operation Queue         │
+          │ Local Cache                     │
+          │ Reconnection & Synchronization  │
+          └─────────────────────────────────┘
+
 ## Getting started
 
 ```bash
