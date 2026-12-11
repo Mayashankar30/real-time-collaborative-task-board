@@ -1,9 +1,10 @@
 import { useState, type FormEvent } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { AuthError } from '../components/AuthError'
 import { AuthField } from '../components/AuthField'
 import { AuthShell } from '../components/AuthShell'
 import { getAuthErrorMessage } from '../features/auth/auth.api'
+import { getAuthRedirectState } from '../features/auth/auth-navigation'
 import { useAuthStore } from '../features/auth/auth.store'
 import {
   getFieldErrors,
@@ -19,6 +20,9 @@ const emptyForm: SignupFormValues = {
 }
 
 export function SignupPage() {
+  const location = useLocation()
+  const authRedirectState = getAuthRedirectState(location.state)
+  const isInvitationRedirect = authRedirectState?.from.pathname === '/invitations/accept'
   const register = useAuthStore((state) => state.register)
   const initializationError = useAuthStore((state) => state.initializationError)
   const [values, setValues] = useState(emptyForm)
@@ -54,11 +58,19 @@ export function SignupPage() {
   return (
     <AuthShell
       title="Create your account"
-      description="Start with a secure account. You can invite your team later."
+      description={
+        isInvitationRedirect
+          ? 'Create an account with the email address that received your workspace invitation. You will return to it after signing up.'
+          : 'Create an account with a 6-digit PIN. You can invite your team later.'
+      }
       footer={
         <>
           Already have an account?{' '}
-          <Link to="/login" className="font-semibold text-cyan-300 hover:text-cyan-200">
+          <Link
+            to="/login"
+            state={authRedirectState}
+            className="font-semibold text-cyan-300 hover:text-cyan-200"
+          >
             Sign in
           </Link>
         </>
@@ -92,10 +104,11 @@ export function SignupPage() {
         />
         <AuthField
           id="password"
-          label="Password"
+          label="6-digit PIN"
           type="password"
           autoComplete="new-password"
-          placeholder="At least 12 characters"
+          placeholder="Exactly 6 numeric digits"
+          inputMode="numeric"
           value={values.password}
           error={fieldErrors.password}
           onChange={(event) => setValues({ ...values, password: event.target.value })}
@@ -103,10 +116,11 @@ export function SignupPage() {
         />
         <AuthField
           id="confirmPassword"
-          label="Confirm password"
+          label="Confirm 6-digit PIN"
           type="password"
           autoComplete="new-password"
-          placeholder="Enter your password again"
+          placeholder="Enter your 6-digit PIN again"
+          inputMode="numeric"
           value={values.confirmPassword}
           error={fieldErrors.confirmPassword}
           onChange={(event) => setValues({ ...values, confirmPassword: event.target.value })}
@@ -120,7 +134,8 @@ export function SignupPage() {
           {isSubmitting ? 'Creating account…' : 'Create account'}
         </button>
         <p className="text-center text-xs leading-5 text-slate-500">
-          Passwords must be at least 12 characters and no more than 72 bytes.
+          Use exactly 6 digits. PINs are less secure than longer passwords; repeated failed sign-ins
+          are rate limited and temporarily lock the account.
         </p>
       </form>
     </AuthShell>

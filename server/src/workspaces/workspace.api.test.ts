@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { after, before, test } from 'node:test'
 import request from 'supertest'
+import { env } from '../config/env.js'
 import { connectMongo, disconnectMongo } from '../database/mongo.connection.js'
 import { createApp } from '../app.js'
 import { initializeModels } from '../models/index.js'
@@ -13,6 +14,7 @@ import type { WorkspaceInvitationEmail } from './workspace.types.js'
 
 const origin = 'http://localhost:5173'
 const invitationEmails: WorkspaceInvitationEmail[] = []
+const testPassword = '123456'
 const app = createApp({
   invitationMailer: async (message) => {
     invitationEmails.push(message)
@@ -35,7 +37,7 @@ async function createUser(label: string): Promise<TestUser> {
   const response = await agent
     .post('/api/auth/register')
     .set('Origin', origin)
-    .send({ email, displayName: label, password: 'SyncBoard-Test-Password-123!' })
+    .send({ email, displayName: label, password: testPassword })
 
   assert.equal(response.status, 201)
   return { agent, id: response.body.user.id as string, email }
@@ -128,6 +130,12 @@ test('workspace APIs scope access and enforce Owner, Admin, Member, and Viewer p
     async () => {
       const adminInvite = await invite(admin.email, 'Admin')
       assert.equal(adminInvite.status, 201)
+      const emailMessage = invitationEmails[invitationEmails.length - 1]
+      assert.ok(emailMessage)
+      const invitationUrl = new URL(emailMessage.invitationUrl)
+      assert.equal(invitationUrl.origin, env.FRONTEND_URL)
+      assert.equal(invitationUrl.pathname, '/invitations/accept')
+      assert.ok(invitationUrl.hash.startsWith('#token='))
       assert.equal('tokenHash' in adminInvite.body.invitation, false)
       assert.equal('token' in adminInvite.body.invitation, false)
       const adminToken = invitationToken(admin.email)
@@ -147,6 +155,12 @@ test('workspace APIs scope access and enforce Owner, Admin, Member, and Viewer p
         .send({ token: adminToken })
       assert.equal(wrongAccount.status, 403)
 
+      const wrongAccountAcceptance = await outsider.agent
+        .post('/api/invitations/accept')
+        .set('Origin', origin)
+        .send({ token: adminToken })
+      assert.equal(wrongAccountAcceptance.status, 403)
+
       const preview = await admin.agent
         .post('/api/invitations/preview')
         .set('Origin', origin)
@@ -154,12 +168,31 @@ test('workspace APIs scope access and enforce Owner, Admin, Member, and Viewer p
       assert.equal(preview.status, 200)
       assert.equal(preview.body.invitation.role, 'Admin')
 
+      const unauthenticatedPreview = await request(app)
+        .post('/api/invitations/preview')
+        .set('Origin', origin)
+        .send({ token: adminToken })
+      assert.equal(unauthenticatedPreview.status, 401)
+
+      const invalidPreview = await admin.agent
+        .post('/api/invitations/preview')
+        .set('Origin', origin)
+        .send({ token: 'A'.repeat(43) })
+      assert.equal(invalidPreview.status, 404)
+
       const acceptedAdmin = await admin.agent
         .post('/api/invitations/accept')
         .set('Origin', origin)
         .send({ token: adminToken })
       assert.equal(acceptedAdmin.status, 200)
       assert.equal(acceptedAdmin.body.membership.role, 'Admin')
+
+      const duplicateAcceptance = await admin.agent
+        .post('/api/invitations/accept')
+        .set('Origin', origin)
+        .send({ token: adminToken })
+      assert.equal(duplicateAcceptance.status, 404)
+      assert.match(duplicateAcceptance.body.error, /already been accepted/i)
 
       const duplicateInvite = await invite(admin.email, 'Member')
       assert.equal(duplicateInvite.status, 409)
@@ -192,6 +225,13 @@ test('workspace APIs scope access and enforce Owner, Admin, Member, and Viewer p
     const memberInvite = await invite(member.email, 'Member')
     assert.equal(memberInvite.status, 201)
     const memberToken = invitationToken(member.email)
+    const memberLogout = await member.agent.post('/api/auth/logout').set('Origin', origin)
+    assert.equal(memberLogout.status, 204)
+    const memberLogin = await member.agent
+      .post('/api/auth/login')
+      .set('Origin', origin)
+      .send({ email: member.email, password: testPassword })
+    assert.equal(memberLogin.status, 200)
     assert.equal(
       (
         await member.agent
@@ -221,6 +261,14 @@ test('workspace APIs scope access and enforce Owner, Admin, Member, and Viewer p
     assert.equal(
       ownerMembers.body.members.find((item: { role: string }) => item.role === 'Owner')?.role,
       'Owner',
+    )
+    const viewerMembers = await viewer.agent.get(`/api/workspaces/${workspaceId}/members`)
+    assert.equal(viewerMembers.status, 200)
+    assert.equal(viewerMembers.body.members.length, 4)
+    assert.ok(
+      viewerMembers.body.members.every(
+        (item: Record<string, unknown>) => !Object.hasOwn(item, 'role'),
+      ),
     )
 
     const adminUpdate = await admin.agent
@@ -292,7 +340,7 @@ test('workspace APIs scope access and enforce Owner, Admin, Member, and Viewer p
   })
 
   await t.test(
-    'rejects invitations, expires stale tokens, and limits deletion to the Owner',
+    'rejects and revokes invitations, expires stale tokens, and limits deletion to the Owner',
     async () => {
       const rejectedInvite = await invite(rejectUser.email, 'Member')
       assert.equal(rejectedInvite.status, 201)
@@ -313,6 +361,31 @@ test('workspace APIs scope access and enforce Owner, Admin, Member, and Viewer p
         .send({ token: rejectedToken })
       assert.equal(rejectedPreview.status, 404)
 
+      const revokedInvite = await invite('revoked-user@example.test', 'Member')
+      assert.equal(revokedInvite.status, 201)
+      const revokedToken = invitationToken('revoked-user@example.test')
+      const invitationRecord = await WorkspaceMember.findOne({
+        workspaceId,
+        email: 'revoked-user@example.test',
+        status: 'invited',
+      }).lean()
+      assert.ok(invitationRecord)
+      const revoked = await owner.agent
+        .delete(`/api/workspaces/${workspaceId}/invitations/${invitationRecord._id}`)
+        .set('Origin', origin)
+      assert.equal(revoked.status, 204)
+      const revokedPreview = await owner.agent
+        .post('/api/invitations/preview')
+        .set('Origin', origin)
+        .send({ token: revokedToken })
+      assert.equal(revokedPreview.status, 404)
+      assert.match(revokedPreview.body.error, /revoked/i)
+      const revokedAcceptance = await owner.agent
+        .post('/api/invitations/accept')
+        .set('Origin', origin)
+        .send({ token: revokedToken })
+      assert.equal(revokedAcceptance.status, 404)
+
       const expiredInvite = await invite(expiredUser.email, 'Viewer')
       assert.equal(expiredInvite.status, 201)
       const expiredToken = invitationToken(expiredUser.email)
@@ -325,6 +398,7 @@ test('workspace APIs scope access and enforce Owner, Admin, Member, and Viewer p
         .set('Origin', origin)
         .send({ token: expiredToken })
       assert.equal(expiredPreview.status, 404)
+      assert.match(expiredPreview.body.error, /expired/i)
 
       const adminDelete = await admin.agent
         .delete(`/api/workspaces/${workspaceId}`)

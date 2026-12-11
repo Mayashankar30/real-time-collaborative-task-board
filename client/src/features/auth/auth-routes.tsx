@@ -1,19 +1,7 @@
 import { useEffect } from 'react'
-import { Navigate, Outlet, useLocation, type Location } from 'react-router-dom'
+import { Navigate, Outlet, useLocation } from 'react-router-dom'
+import { getRequestedDestination } from './auth-navigation'
 import { useAuthStore } from './auth.store'
-
-function getRequestedDestination(location: Location): string {
-  const state = location.state as {
-    from?: { pathname?: string; search?: string; hash?: string }
-  } | null
-  const from = state?.from
-
-  if (!from?.pathname?.startsWith('/') || from.pathname.startsWith('//')) {
-    return '/'
-  }
-
-  return `${from.pathname}${from.search ?? ''}${from.hash ?? ''}`
-}
 
 function AuthLoadingScreen() {
   return (
@@ -44,7 +32,7 @@ export function GuestOnlyRoute() {
   }
 
   return status === 'authenticated' || status === 'offline' ? (
-    <Navigate to={getRequestedDestination(location)} replace />
+    <Navigate to={getRequestedDestination(location.state)} replace />
   ) : (
     <Outlet />
   )

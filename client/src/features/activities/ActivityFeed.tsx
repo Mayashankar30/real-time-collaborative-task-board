@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { RealtimeActivity } from '@syncboard/shared'
 import { getRealtimeSocket } from '../realtime/socket.service'
-import { fetchActivity, type ActivityItem } from './activity.api'
+import { useWorkspaceStore } from '../workspaces/workspace.store'
+import { ActivityApiError, fetchActivity, type ActivityItem } from './activity.api'
 
 function timeLabel(value: string): string {
   const date = new Date(value)
@@ -9,7 +10,25 @@ function timeLabel(value: string): string {
 }
 
 export function ActivityFeed({ workspaceId, boardId }: { workspaceId: string; boardId?: string }) {
+  const role = useWorkspaceStore(
+    (state) => state.workspaces.find((workspace) => workspace.id === workspaceId)?.role,
+  )
+
+  if (role !== 'Owner' && role !== 'Admin') return null
+
+  return (
+    <ActivityFeedContent
+      key={`${workspaceId}:${boardId ?? ''}:${role}`}
+      workspaceId={workspaceId}
+      boardId={boardId}
+    />
+  )
+}
+
+function ActivityFeedContent({ workspaceId, boardId }: { workspaceId: string; boardId?: string }) {
   const [activities, setActivities] = useState<ActivityItem[]>([])
+  const [roleRevoked, setRoleRevoked] = useState(false)
+  const activityAccessRevoked = useRef(false)
   const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [isLoadingMore, setIsLoadingMore] = useState(false)
@@ -20,9 +39,17 @@ export function ActivityFeed({ workspaceId, boardId }: { workspaceId: string; bo
     setError(null)
     try {
       const page = await fetchActivity(workspaceId, boardId)
+      if (activityAccessRevoked.current) return
       setActivities(page.activities)
       setNextCursor(page.nextCursor)
     } catch (cause) {
+      if (cause instanceof ActivityApiError && cause.status === 403) {
+        activityAccessRevoked.current = true
+        setActivities([])
+        setNextCursor(null)
+        setRoleRevoked(true)
+        return
+      }
       setError(cause instanceof Error ? cause.message : 'Unable to load activity history.')
     } finally {
       setIsLoading(false)
@@ -33,16 +60,50 @@ export function ActivityFeed({ workspaceId, boardId }: { workspaceId: string; bo
     const refreshTimer = window.setTimeout(() => void refresh(), 0)
     const socket = getRealtimeSocket()
     const handleActivity = (activity: RealtimeActivity) => {
+      if (activityAccessRevoked.current) return
       if (activity.workspaceId !== workspaceId || (boardId && activity.boardId !== boardId)) return
       setActivities((current) => [activity, ...current.filter((item) => item.id !== activity.id)])
     }
-    const handleConnect = () => void refresh()
+    const handleConnect = () => {
+      activityAccessRevoked.current = false
+      setRoleRevoked(false)
+      void refresh()
+    }
+    const handleDisconnect = () => {
+      activityAccessRevoked.current = true
+      setActivities([])
+      setNextCursor(null)
+      setRoleRevoked(true)
+    }
+    const handleRoleChanged = ({
+      workspaceId: changedWorkspaceId,
+      role,
+    }: {
+      workspaceId: string
+      role: string
+    }) => {
+      if (changedWorkspaceId !== workspaceId) return
+      if (role !== 'Owner' && role !== 'Admin') {
+        activityAccessRevoked.current = true
+        setActivities([])
+        setNextCursor(null)
+        setRoleRevoked(true)
+      } else {
+        activityAccessRevoked.current = false
+        setRoleRevoked(false)
+        void refresh()
+      }
+    }
     socket.on('activity:created', handleActivity)
     socket.on('connect', handleConnect)
+    socket.on('disconnect', handleDisconnect)
+    socket.on('workspace:role-changed', handleRoleChanged)
     return () => {
       window.clearTimeout(refreshTimer)
       socket.off('activity:created', handleActivity)
       socket.off('connect', handleConnect)
+      socket.off('disconnect', handleDisconnect)
+      socket.off('workspace:role-changed', handleRoleChanged)
     }
   }, [boardId, refresh, workspaceId])
 
@@ -52,17 +113,27 @@ export function ActivityFeed({ workspaceId, boardId }: { workspaceId: string; bo
     setError(null)
     try {
       const page = await fetchActivity(workspaceId, boardId, nextCursor)
+      if (activityAccessRevoked.current) return
       setActivities((current) => {
         const existing = new Set(current.map((item) => item.id))
         return [...current, ...page.activities.filter((item) => !existing.has(item.id))]
       })
       setNextCursor(page.nextCursor)
     } catch (cause) {
+      if (cause instanceof ActivityApiError && cause.status === 403) {
+        activityAccessRevoked.current = true
+        setActivities([])
+        setNextCursor(null)
+        setRoleRevoked(true)
+        return
+      }
       setError(cause instanceof Error ? cause.message : 'Unable to load more activity.')
     } finally {
       setIsLoadingMore(false)
     }
   }
+
+  if (roleRevoked) return null
 
   return (
     <section className="mt-8 rounded-2xl border border-slate-800 bg-slate-900/50">

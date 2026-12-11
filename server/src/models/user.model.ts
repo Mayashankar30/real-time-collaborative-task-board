@@ -18,6 +18,19 @@ const userSchema = new mongoose.Schema(
       required: true,
       select: false,
     },
+    credentialType: {
+      type: String,
+      enum: ['pin', 'legacy'],
+      select: false,
+    },
+    loginFailedAttempts: {
+      type: Number,
+      select: false,
+    },
+    loginLockedUntil: {
+      type: Date,
+      select: false,
+    },
   },
   { timestamps: true, strict: 'throw' },
 )

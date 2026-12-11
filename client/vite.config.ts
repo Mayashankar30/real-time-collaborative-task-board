@@ -23,7 +23,7 @@ export default defineConfig(({ mode }) => {
 
   return {
     plugins: [react(), tailwindcss()],
-    server: { proxy },
+    server: { host: true, proxy },
     preview: { proxy },
   }
 })

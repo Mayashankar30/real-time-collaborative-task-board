@@ -13,6 +13,7 @@ export type WorkspacePermission =
   | 'manageBoards'
   | 'manageLists'
   | 'manageCards'
+  | 'viewActivity'
 
 export interface WorkspaceInvitationEmail {
   email: string

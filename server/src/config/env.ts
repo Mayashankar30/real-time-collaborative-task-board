@@ -6,6 +6,7 @@ const envSchema = z
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
     PORT: z.coerce.number().int().positive().default(3001),
     CORS_ORIGIN: z.string().url().default('http://localhost:5173'),
+    FRONTEND_URL: z.string().url(),
     MONGODB_URI: z
       .string()
       .refine(
@@ -19,7 +20,6 @@ const envSchema = z
         message: 'JWT_SECRET must be replaced with a unique random value.',
       }),
     COOKIE_SAME_SITE: z.enum(['lax', 'strict', 'none']).default('lax'),
-    CLIENT_URL: z.string().url().default('http://localhost:5173'),
     SMTP_HOST: z.string().trim().min(1).optional(),
     SMTP_PORT: z.coerce.number().int().positive().default(587),
     SMTP_USER: z.string().trim().min(1).optional(),

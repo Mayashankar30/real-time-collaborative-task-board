@@ -4,6 +4,7 @@ import express from 'express'
 import helmet from 'helmet'
 import { authRouter } from './auth/auth.route.js'
 import { isAllowedOrigin } from './config/cors.js'
+import { env } from './config/env.js'
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js'
 import { healthRouter } from './routes/health.route.js'
 import { notificationsRouter } from './routes/notifications.route.js'
@@ -20,6 +21,7 @@ export function createApp(dependencies: AppDependencies = {}) {
   const app = express()
 
   app.disable('x-powered-by')
+  if (env.NODE_ENV === 'production') app.set('trust proxy', 1)
   app.use(helmet())
   app.use(
     cors({

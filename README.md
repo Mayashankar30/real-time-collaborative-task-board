@@ -24,6 +24,15 @@ The client runs at <http://localhost:5173> and the API at
 <http://localhost:3001/health>; MongoDB readiness is checked at
 <http://localhost:3001/health/database>.
 
+To open the development client from another device on the same trusted network,
+use the development machine's LAN address (for example,
+`http://192.168.1.10:5173`) instead of `localhost`. Set `FRONTEND_URL` and
+`CORS_ORIGIN` in `server/.env` to that same origin, restart the API, and send a
+new invitation. The Vite development server listens on network interfaces;
+allow port 5173 through the host firewall only for a trusted network. Use a
+deployed HTTPS frontend domain for `FRONTEND_URL` when recipients are outside
+the LAN or in production.
+
 The API connects to MongoDB before it starts listening. Set `MONGODB_URI` in
 `server/.env` to a local MongoDB URI or an Atlas connection string. Environment
 files are ignored by Git; never commit database credentials.
@@ -50,8 +59,9 @@ shared/   Cross-workspace TypeScript contracts
 The server defines Mongoose schemas for users, workspaces, boards, lists, and
 cards. Relationships use MongoDB ObjectId references; email and common
 parent/position lookups have indexes. Workspace, board, and list position
-counters support ordered creation. User records contain only `passwordHash`
-(excluded from normal queries).
+counters support ordered creation. User records store a bcrypt `passwordHash`
+and internal credential/lockout metadata; the hash and security metadata are
+excluded from normal queries.
 
 `withMongoTransaction` provides a reusable transaction boundary for future
 multi-document operations. MongoDB transactions require a replica set; Atlas
@@ -67,11 +77,25 @@ single-node replica set before using transactions.
 | `POST` | `/api/auth/logout`   | Clear the session cookie                                                         |
 | `GET`  | `/api/auth/me`       | Return the current authenticated user                                            |
 
+New accounts use a six-digit numeric PIN, stored only as a bcrypt hash. Existing
+accounts without the PIN credential marker can continue to use their existing
+bcrypt password for compatibility. Login requests are rate limited by IP and
+five consecutive failed attempts temporarily lock that account for 15 minutes;
+a successful login clears the failure counter. A six-digit PIN has low entropy
+and is less secure than a strong password.
+
 JWTs are kept only in HTTP-only cookies; the frontend never stores tokens in
 browser storage. Cookies use `SameSite=Lax` by default and `Secure` in
 production. For a cross-site frontend/API deployment, configure
 `COOKIE_SAME_SITE=none`, HTTPS, and the exact trusted `CORS_ORIGIN`. Authentication
-mutations also validate the request origin and are rate limited.
+mutations also validate the request origin.
+
+For production, set `CORS_ORIGIN` and `FRONTEND_URL` to the exact public
+frontend origin. If the frontend and API use separate origins, set
+`VITE_API_URL` to the API origin when building the client; it configures both
+HTTP API requests and Socket.IO. Leave it unset for a same-origin deployment
+behind a reverse proxy. The API origin must allow credentialed CORS requests and
+WebSocket connections from the frontend origin.
 
 ## Workspaces and access control
 
@@ -107,6 +131,9 @@ request paths or referrers.
 | Invite Admin                      | Yes           | No                 | No     | No     |
 | Change roles / remove members     | Any non-Owner | Member/Viewer only | No     | No     |
 | Delete workspace                  | Yes           | No                 | No     | No     |
+
+Viewer member-list responses omit workspace role fields, and the interface does
+not show role labels or member-management controls to Viewers.
 
 The Owner is stored on the workspace document and cannot be demoted or removed.
 Memberships and invitations use indexed ObjectId references in a separate
@@ -162,6 +189,10 @@ changed, and return those updated cards to the initiating client.
 | Create, rename, delete, and reorder lists | Yes   | Yes   | No     | No     |
 | Create, update, move, and delete cards    | Yes   | Yes   | Yes    | No     |
 
+Viewers can read board and list structure but receive only cards assigned to
+their own account. The same scope applies to card search results; assignment
+filters cannot expose another user's cards.
+
 The board interface supports native drag-and-drop for list ordering and card
 movement. Failed reorders restore the prior board state and show an error.
 Card details include description, workspace-member assignee, due date, priority,
@@ -186,7 +217,8 @@ filters must refer to an owner or active member in the selected workspace
 scope. Cards do not have a status field, so status filtering is not supported.
 Search uses MongoDB text indexes; it is token-based and does not provide fuzzy
 matching or arbitrary partial-word prefix search. Search results are not cached
-in the browser.
+in the browser. Card results in Viewer workspaces are restricted to the
+authenticated Viewer regardless of the requested assignee filter.
 
 ## Real-time collaboration
 
@@ -194,16 +226,19 @@ The Socket.IO server shares the Express HTTP server and authenticates each
 connection from the existing HTTP-only `syncboard_session` cookie. It does not
 accept JWTs in query strings or socket auth payloads. Connected users must join
 a workspace room before joining one of its board rooms; both joins validate
-current membership and board ownership. All roles can receive updates, while
-existing REST authorization remains authoritative for mutations.
+current membership and board ownership. REST authorization remains
+authoritative for mutations. Board and list metadata updates are shared with
+workspace members; card events are sent to non-Viewers and only to a Viewer
+assigned to the affected card.
 
 Board changes continue to use the REST API. After a successful database write,
 the API broadcasts the corresponding event to the workspace room (board changes)
 or authorized board room (list and card changes). The requesting socket is
 excluded when its ID is associated with the authenticated REST request. Card
 events include their version, and clients ignore duplicate or stale card events.
-Membership removal revokes the user's workspace and board room access;
-role changes are delivered to that user so the client can refresh permissions.
+Membership removal revokes the user's workspace, activity, and board room
+access; role changes update activity-room access and are delivered to that user
+so the client can refresh permissions.
 
 | Entity           | Events                                                                         |
 | ---------------- | ------------------------------------------------------------------------------ |
@@ -216,8 +251,10 @@ role changes are delivered to that user so the client can refresh permissions.
 
 Successful board, list, card, and workspace-member mutations create persistent
 workspace activity records. Activity is shown on the board screen in reverse
-chronological order with load-more pagination. The activity API is restricted
-to active workspace members and supports an optional board filter:
+chronological order with load-more pagination to Owners and Admins only. Members
+and Viewers cannot view activity feeds, access the activity API, or receive
+activity Socket.IO events. Activity logging remains enabled for all supported
+mutations. The API supports an optional board filter:
 
 | Method | Endpoint                                                          | Purpose                                     |
 | ------ | ----------------------------------------------------------------- | ------------------------------------------- |
@@ -237,7 +274,7 @@ user's own records:
 
 Activities and notifications are persisted after the underlying mutation
 succeeds; unconfirmed offline queue entries do not generate records. Activity
-is broadcast to the authorized workspace room as `activity:created`.
+is broadcast only to the Owner/Admin activity room as `activity:created`.
 Notifications and `notifications:unread-count` are delivered only to the
 authenticated recipient's private Socket.IO room. The frontend refreshes these
 feeds after reconnecting and shows loading, empty, and error states.
@@ -252,8 +289,10 @@ previously loaded app can reopen while offline. The service worker is registered
 for production builds and requires HTTPS or localhost; the Vite development
 server does not register it.
 
-Offline card operations are queued in order and remain visible as pending until
-the server confirms them. Supported offline operations are creating cards,
+Offline card operations for editable roles are queued in order and remain
+visible as pending until the server confirms them. Viewers remain read-only,
+and their cached board projection contains only their assigned cards.
+Supported offline operations are creating cards,
 editing title, description, priority, due date, labels, and assignment (only
 when the assignee is in cached workspace-member data), moving cards between
 cached lists, and deleting cards. Boards/lists must already be cached; board
@@ -283,9 +322,12 @@ between devices.
    npm run preview --workspace @syncboard/client
    ```
 
-   Keep the API and MongoDB running. Vite preview proxies API and health
-   requests using `VITE_API_URL`; production hosting must provide equivalent
-   same-origin routing or a reverse proxy.
+   Keep the API and MongoDB running. For a same-origin Vite preview, build the
+   client without `VITE_API_URL` so API and Socket.IO paths use the preview
+   proxy (which targets `http://localhost:3001` by default). For a separate API
+   origin, set `VITE_API_URL` to an address reachable by the browser before
+   building. Production hosting must provide equivalent same-origin routing or
+   configure the public API origin and allow WebSocket connections.
 
 2. Sign in, open a workspace and board, and wait for the service worker to
    activate (Application → Service Workers in browser developer tools). Reload
@@ -316,12 +358,12 @@ Viewers can observe realtime updates but remain read-only.
 
 ### Invitation email configuration
 
-Set `CLIENT_URL` to the frontend's public base URL and configure `SMTP_HOST`,
-`SMTP_PORT`, and `SMTP_FROM` in `server/.env`. If the SMTP server requires
-authentication, set both `SMTP_USER` and `SMTP_PASSWORD`; credentials must not
-be committed. Without an SMTP host, invitation requests fail with `503` and do
-not leave a pending invitation behind. Delivery failures also remove the
-pending invitation so the sender can retry.
+Set `FRONTEND_URL` to the deployed frontend's public HTTPS origin and configure
+`SMTP_HOST`, `SMTP_PORT`, and `SMTP_FROM` in `server/.env`. If the SMTP server
+requires authentication, set both `SMTP_USER` and `SMTP_PASSWORD`; credentials
+must not be committed. Without an SMTP host, invitation requests fail with
+`503` and do not leave a pending invitation behind. Delivery failures also
+remove the pending invitation so the sender can retry.
 
 ## Tests
 

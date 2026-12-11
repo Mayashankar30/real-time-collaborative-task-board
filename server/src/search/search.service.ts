@@ -8,6 +8,7 @@ import { List } from '../models/list.model.js'
 import { Workspace } from '../models/workspace.model.js'
 import { WorkspaceMember } from '../models/workspace-member.model.js'
 import { getWorkspaceAccessForUser } from '../services/workspace-access.service.js'
+import type { WorkspaceRole } from '../workspaces/workspace.types.js'
 import type { SearchQuery } from './search.schemas.js'
 
 const resultTypes: SearchResultType[] = ['workspace', 'board', 'list', 'card']
@@ -18,6 +19,7 @@ interface SearchWorkspace {
   name: string
   description: string
   ownerId: Types.ObjectId
+  role: WorkspaceRole
 }
 
 interface SearchBoard {
@@ -137,13 +139,16 @@ async function getAccessibleWorkspaces(
     const workspace = await Workspace.findById(requestedWorkspaceId)
       .select('_id name description ownerId')
       .lean()
-    return workspace ? [workspace] : []
+    return workspace ? [{ ...workspace, role: access.role }] : []
   }
 
   const memberships = await WorkspaceMember.find({ userId, status: 'active' })
-    .select('workspaceId')
+    .select('workspaceId role')
     .lean()
   const memberWorkspaceIds = memberships.map((membership) => membership.workspaceId)
+  const memberRolesByWorkspaceId = new Map(
+    memberships.map((membership) => [membership.workspaceId.toString(), membership.role]),
+  )
   const [ownedWorkspaces, memberWorkspaces] = await Promise.all([
     Workspace.find({ ownerId: userId }).select('_id name description ownerId').lean(),
     memberWorkspaceIds.length
@@ -152,7 +157,13 @@ async function getAccessibleWorkspaces(
           .lean()
       : Promise.resolve([]),
   ])
-  return [...ownedWorkspaces, ...memberWorkspaces]
+  return [
+    ...ownedWorkspaces.map((workspace) => ({ ...workspace, role: 'Owner' as const })),
+    ...memberWorkspaces.flatMap((workspace) => {
+      const role = memberRolesByWorkspaceId.get(workspace._id.toString())
+      return role ? [{ ...workspace, role }] : []
+    }),
+  ]
 }
 
 export async function searchEntities(userId: string, input: SearchQuery): Promise<SearchResponse> {
@@ -193,11 +204,30 @@ export async function searchEntities(userId: string, input: SearchQuery): Promis
         .select('_id name boardId')
         .lean()
     : []
-  const listIds = lists.map((list) => list._id)
   const listRecordsById = new Map(lists.map((list) => [list._id.toString(), list]))
   const listsById = new Map(
     lists.map((list) => [list._id.toString(), { id: list._id.toString(), name: list.name }]),
   )
+  const viewerWorkspaceIds = new Set(
+    workspaces
+      .filter((workspace) => workspace.role === 'Viewer')
+      .map((workspace) => workspace._id.toString()),
+  )
+  const viewerListIds = lists
+    .filter((list) =>
+      viewerWorkspaceIds.has(
+        boardRecordsById.get(list.boardId.toString())?.workspaceId.toString() ?? '',
+      ),
+    )
+    .map((list) => list._id)
+  const otherListIds = lists
+    .filter(
+      (list) =>
+        !viewerWorkspaceIds.has(
+          boardRecordsById.get(list.boardId.toString())?.workspaceId.toString() ?? '',
+        ),
+    )
+    .map((list) => list._id)
 
   if (input.assigneeId) {
     const assigneeWorkspaceIds = selectedBoard ? [selectedBoard.workspaceId] : workspaceIds
@@ -232,6 +262,16 @@ export async function searchEntities(userId: string, input: SearchQuery): Promis
   }
   const textSearch = { $text: { $search: input.q } }
   const parentResultsEnabled = !input.assigneeId && !input.priority
+  const cardScopes: Record<string, unknown>[] = []
+  if (otherListIds.length) {
+    cardScopes.push({
+      listId: { $in: otherListIds },
+      ...(input.assigneeId ? { assigneeId: input.assigneeId } : {}),
+    })
+  }
+  if (viewerListIds.length && (!input.assigneeId || input.assigneeId === userId)) {
+    cardScopes.push({ listId: { $in: viewerListIds }, assigneeId: userId })
+  }
   const [workspaceMatches, boardMatches, listMatches, cardMatches] = await Promise.all([
     parentResultsEnabled && cursorIndex <= 0 && workspaceIds.length
       ? Workspace.find({
@@ -266,11 +306,10 @@ export async function searchEntities(userId: string, input: SearchQuery): Promis
           .limit(input.limit + 1)
           .lean()
       : Promise.resolve([]),
-    cursorIndex <= 3 && listIds.length
+    cursorIndex <= 3 && cardScopes.length
       ? Card.find({
-          listId: { $in: listIds },
+          $or: cardScopes,
           ...textSearch,
-          ...(input.assigneeId ? { assigneeId: input.assigneeId } : {}),
           ...(input.priority ? { priority: input.priority } : {}),
           ...cursorAfter('card'),
         })

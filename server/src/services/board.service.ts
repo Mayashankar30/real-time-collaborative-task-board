@@ -351,7 +351,7 @@ export async function createBoard(
   return boardSummary(board)
 }
 
-export async function getBoardDetails(workspaceId: string, boardId: string) {
+export async function getBoardDetails(workspaceId: string, boardId: string, assigneeId?: string) {
   const board = await Board.findOne({ _id: boardId, workspaceId }).lean()
 
   if (!board) {
@@ -361,7 +361,10 @@ export async function getBoardDetails(workspaceId: string, boardId: string) {
   const lists = await List.find({ boardId }).sort({ position: 1, _id: 1 }).lean()
   const listIds = lists.map((list) => list._id)
   const cards = listIds.length
-    ? await Card.find({ listId: { $in: listIds } })
+    ? await Card.find({
+        listId: { $in: listIds },
+        ...(assigneeId ? { assigneeId } : {}),
+      })
         .sort({ listId: 1, position: 1, _id: 1 })
         .lean()
     : []

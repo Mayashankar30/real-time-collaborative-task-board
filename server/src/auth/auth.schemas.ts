@@ -7,19 +7,13 @@ const emailSchema = z
   .max(254)
   .transform((email) => email.toLowerCase())
 
-const passwordSchema = z
-  .string()
-  .min(12, 'Password must be at least 12 characters.')
-  .max(72, 'Password must not exceed bcrypt’s 72-character limit.')
-  .refine((password) => Buffer.byteLength(password, 'utf8') <= 72, {
-    message: 'Password must not exceed bcrypt’s 72-byte limit.',
-  })
+const pinSchema = z.string().regex(/^\d{6}$/, 'PIN must be exactly 6 numeric digits.')
 
 export const registerSchema = z
   .object({
     email: emailSchema,
     displayName: z.string().trim().min(1).max(80),
-    password: passwordSchema,
+    password: pinSchema,
   })
   .strict()
 

@@ -25,6 +25,8 @@ export function GlobalSearch() {
   const requestId = useRef(0)
   const [query, setQuery] = useState('')
   const [workspaceId, setWorkspaceId] = useState('')
+  const canFilterByAssignee =
+    !workspaceId || workspaces.find((workspace) => workspace.id === workspaceId)?.role !== 'Viewer'
   const [boardId, setBoardId] = useState('')
   const [assigneeId, setAssigneeId] = useState('')
   const [priority, setPriority] = useState('')
@@ -305,26 +307,30 @@ export function GlobalSearch() {
                 </option>
               ))}
             </select>
-            <label className="sr-only" htmlFor="search-assignee-filter">
-              Filter by assignee
-            </label>
-            <select
-              id="search-assignee-filter"
-              className={filterClass}
-              value={assigneeId}
-              disabled={!workspaceId}
-              onChange={(event) => {
-                setAssigneeId(event.target.value)
-                resetResults()
-              }}
-            >
-              <option value="">Any assignee</option>
-              {members.map((member) => (
-                <option key={member.userId} value={member.userId}>
-                  {member.displayName}
-                </option>
-              ))}
-            </select>
+            {canFilterByAssignee && (
+              <>
+                <label className="sr-only" htmlFor="search-assignee-filter">
+                  Filter by assignee
+                </label>
+                <select
+                  id="search-assignee-filter"
+                  className={filterClass}
+                  value={assigneeId}
+                  disabled={!workspaceId}
+                  onChange={(event) => {
+                    setAssigneeId(event.target.value)
+                    resetResults()
+                  }}
+                >
+                  <option value="">Any assignee</option>
+                  {members.map((member) => (
+                    <option key={member.userId} value={member.userId}>
+                      {member.displayName}
+                    </option>
+                  ))}
+                </select>
+              </>
+            )}
             <label className="sr-only" htmlFor="search-priority-filter">
               Filter by priority
             </label>

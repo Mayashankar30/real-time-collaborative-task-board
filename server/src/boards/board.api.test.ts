@@ -31,7 +31,7 @@ async function createUser(label: string): Promise<TestUser> {
   const response = await agent
     .post('/api/auth/register')
     .set('Origin', origin)
-    .send({ email, displayName: label, password: 'SyncBoard-Test-Password-123!' })
+    .send({ email, displayName: label, password: '123456' })
 
   assert.equal(response.status, 201)
   const id = response.body.user.id as string
@@ -167,6 +167,12 @@ test('board, list, and card APIs enforce workspace roles and keep positions cons
       .send({ title: 'Member Board' })
     assert.equal(memberCreate.status, 403)
 
+    const viewerCreate = await viewer.agent
+      .post(workspacePath(workspaceId))
+      .set('Origin', origin)
+      .send({ title: 'Viewer Board' })
+    assert.equal(viewerCreate.status, 403)
+
     const viewerUpdate = await viewer.agent
       .patch(`${workspacePath(workspaceId)}/${boardId}`)
       .set('Origin', origin)
@@ -218,6 +224,20 @@ test('board, list, and card APIs enforce workspace roles and keep positions cons
         .set('Origin', origin)
         .send({ title: 'Blocked' })
       assert.equal(viewerCreate.status, 403)
+      const viewerRename = await viewer.agent
+        .patch(`${workspacePath(workspaceId)}/${boardId}/lists/${firstListId}`)
+        .set('Origin', origin)
+        .send({ title: 'Blocked' })
+      assert.equal(viewerRename.status, 403)
+      const viewerDelete = await viewer.agent
+        .delete(`${workspacePath(workspaceId)}/${boardId}/lists/${firstListId}`)
+        .set('Origin', origin)
+      assert.equal(viewerDelete.status, 403)
+      const viewerReorder = await viewer.agent
+        .patch(`${workspacePath(workspaceId)}/${boardId}/lists/reorder`)
+        .set('Origin', origin)
+        .send({ listIds: [firstListId, secondListId] })
+      assert.equal(viewerReorder.status, 403)
 
       const outsiderBoard = await outsider.agent
         .post(workspacePath(outsiderWorkspaceId))
@@ -297,6 +317,12 @@ test('board, list, and card APIs enforce workspace roles and keep positions cons
         .send({ title: 'Check deployment' })
       assert.equal(secondCard.status, 201)
       const secondCardId = secondCard.body.card.id as string
+      const viewerCard = await member.agent
+        .post(`${workspacePath(workspaceId)}/${boardId}/lists/${firstListId}/cards`)
+        .set('Origin', origin)
+        .send({ title: 'Viewer-owned task', assigneeId: viewer.id })
+      assert.equal(viewerCard.status, 201)
+      const viewerCardId = viewerCard.body.card.id as string
       await Card.updateOne({ _id: secondCardId }, { $unset: { version: 1 } })
       const legacyCardDetails = await member.agent.get(`${workspacePath(workspaceId)}/${boardId}`)
       const legacyCard = legacyCardDetails.body.board.lists
@@ -365,6 +391,12 @@ test('board, list, and card APIs enforce workspace roles and keep positions cons
       assert.equal(moved.body.card.listId, secondListId)
       assert.equal(moved.body.card.version, 3)
 
+      const viewerMove = await viewer.agent
+        .patch(`${workspacePath(workspaceId)}/${boardId}/cards/${viewerCardId}/move`)
+        .set('Origin', origin)
+        .send({ listId: secondListId, position: 0, expectedVersion: 1 })
+      assert.equal(viewerMove.status, 403)
+
       const staleMove = await member.agent
         .patch(`${workspacePath(workspaceId)}/${boardId}/cards/${secondCardId}/move`)
         .set('Origin', origin)
@@ -425,9 +457,17 @@ test('board, list, and card APIs enforce workspace roles and keep positions cons
       )
       assert.deepEqual(
         firstList.cards.map((card: { id: string }) => card.id),
-        [firstCardId],
+        [viewerCardId],
       )
-      assert.equal(firstList.cards[0].dueDate, dueDate)
+      assert.equal(firstList.cards[0].title, 'Viewer-owned task')
+      assert.equal(
+        firstList.cards.some((card: { id: string }) => card.id === firstCardId),
+        false,
+      )
+      assert.equal(
+        firstList.cards.some((card: { id: string }) => card.id === secondCardId),
+        false,
+      )
 
       const memberRecord = await WorkspaceMember.findOne({
         workspaceId,

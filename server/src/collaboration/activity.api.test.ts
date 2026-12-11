@@ -29,7 +29,7 @@ async function createUser(label: string): Promise<TestUser> {
   const response = await agent.post('/api/auth/register').set('Origin', origin).send({
     email,
     displayName: label,
-    password: 'SyncBoard-Test-Password-123!',
+    password: '123456',
   })
   assert.equal(response.status, 201)
   const id = response.body.user.id as string
@@ -53,10 +53,12 @@ after(async () => {
   await disconnectMongo()
 })
 
-test('collaboration events persist once and activity/notification APIs enforce ownership', async () => {
-  const [owner, member, outsider] = await Promise.all([
+test('activity APIs allow Owners and Admins and deny Members and Viewers', async () => {
+  const [owner, admin, member, viewer, outsider] = await Promise.all([
     createUser('owner'),
+    createUser('admin'),
     createUser('member'),
+    createUser('viewer'),
     createUser('outsider'),
   ])
   const workspaceResponse = await owner.agent
@@ -66,14 +68,32 @@ test('collaboration events persist once and activity/notification APIs enforce o
   assert.equal(workspaceResponse.status, 201)
   const workspaceId = workspaceResponse.body.workspace.id as string
   workspaceIds.push(workspaceId)
-  await WorkspaceMember.create({
-    workspaceId,
-    userId: member.id,
-    email: member.email,
-    role: 'Member',
-    status: 'active',
-    invitedBy: owner.id,
-  })
+  await Promise.all([
+    WorkspaceMember.create({
+      workspaceId,
+      userId: admin.id,
+      email: admin.email,
+      role: 'Admin',
+      status: 'active',
+      invitedBy: owner.id,
+    }),
+    WorkspaceMember.create({
+      workspaceId,
+      userId: member.id,
+      email: member.email,
+      role: 'Member',
+      status: 'active',
+      invitedBy: owner.id,
+    }),
+    WorkspaceMember.create({
+      workspaceId,
+      userId: viewer.id,
+      email: viewer.email,
+      role: 'Viewer',
+      status: 'active',
+      invitedBy: owner.id,
+    }),
+  ])
 
   const firstEvent = {
     eventKey: `phase8-test:${process.pid}:first`,
@@ -139,29 +159,43 @@ test('collaboration events persist once and activity/notification APIs enforce o
   assert.equal(await Notification.countDocuments({ recipientId: owner.id }), 2)
   assert.equal(await Notification.countDocuments({ recipientId: outsider.id }), 1)
 
-  const firstActivityPage = await owner.agent.get(
-    `/api/workspaces/${workspaceId}/activities?limit=3`,
-  )
+  const activityPath = `/api/workspaces/${workspaceId}/activities`
+  const firstActivityPage = await owner.agent.get(`${activityPath}?limit=3`)
   assert.equal(firstActivityPage.status, 200)
   assert.equal(firstActivityPage.body.activities.length, 3)
   assert.ok(firstActivityPage.body.nextCursor)
   const secondActivityPage = await owner.agent.get(
-    `/api/workspaces/${workspaceId}/activities?limit=3&cursor=${firstActivityPage.body.nextCursor}`,
+    `${activityPath}?limit=3&cursor=${firstActivityPage.body.nextCursor}`,
   )
   assert.equal(secondActivityPage.status, 200)
   assert.equal(secondActivityPage.body.activities.length, 1)
   assert.equal(secondActivityPage.body.nextCursor, null)
-  assert.equal((await outsider.agent.get(`/api/workspaces/${workspaceId}/activities`)).status, 404)
+  assert.equal((await admin.agent.get(activityPath)).status, 200)
+  assert.equal((await member.agent.get(activityPath)).status, 403)
+  assert.equal((await viewer.agent.get(activityPath)).status, 403)
+  assert.equal((await outsider.agent.get(activityPath)).status, 404)
 
-  const activityPagination = await owner.agent.get(
-    `/api/workspaces/${workspaceId}/activities?boardId=not-an-id`,
-  )
+  const activityPagination = await owner.agent.get(`${activityPath}?boardId=not-an-id`)
   assert.equal(activityPagination.status, 400)
   const boardActivities = await owner.agent.get(
-    `/api/workspaces/${workspaceId}/activities?boardId=${firstEvent.boardId}&limit=10`,
+    `${activityPath}?boardId=${firstEvent.boardId}&limit=10`,
   )
   assert.equal(boardActivities.status, 200)
   assert.equal(boardActivities.body.activities.length, 4)
+  const adminBoardActivities = await admin.agent.get(
+    `${activityPath}?boardId=${firstEvent.boardId}&limit=10`,
+  )
+  assert.equal(adminBoardActivities.status, 200)
+  assert.equal(adminBoardActivities.body.activities.length, 4)
+  assert.equal(
+    (await member.agent.get(`${activityPath}?boardId=${firstEvent.boardId}`)).status,
+    403,
+  )
+  assert.equal(
+    (await viewer.agent.get(`${activityPath}?boardId=${firstEvent.boardId}`)).status,
+    403,
+  )
+  assert.equal(await Activity.countDocuments({ workspaceId }), 4)
 
   const notificationsPage = await owner.agent.get('/api/notifications?limit=1')
   assert.equal(notificationsPage.status, 200)

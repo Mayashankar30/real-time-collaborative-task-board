@@ -15,6 +15,7 @@ import { isAllowedOrigin } from '../config/cors.js'
 import { Board } from '../models/board.model.js'
 import { getAuthenticatedUser } from '../services/auth.service.js'
 import { getWorkspaceAccessForUser } from '../services/workspace-access.service.js'
+import { hasWorkspacePermission } from '../workspaces/workspace.permissions.js'
 import type { WorkspaceRole } from '../workspaces/workspace.types.js'
 
 type InterServerEvents = Record<string, never>
@@ -22,7 +23,6 @@ type InterServerEvents = Record<string, never>
 interface SocketData {
   userId: string
   tokenExpiresAt: number
-  workspaceRoles: Record<string, WorkspaceRole>
 }
 
 type SyncBoardSocket = Socket<
@@ -44,7 +44,12 @@ const workspaceJoinSchema = z.object({ workspaceId: objectIdSchema }).strict()
 const boardJoinSchema = z.object({ workspaceId: objectIdSchema, boardId: objectIdSchema }).strict()
 
 const workspaceRoom = (workspaceId: string) => `workspace:${workspaceId}`
+const activityRoom = (workspaceId: string) => `workspace:${workspaceId}:activity`
 const boardRoom = (workspaceId: string, boardId: string) => `board:${workspaceId}:${boardId}`
+const viewerBoardRoom = (workspaceId: string, boardId: string) =>
+  `${boardRoom(workspaceId, boardId)}:viewers`
+const viewerCardRoom = (workspaceId: string, boardId: string, userId: string) =>
+  `${boardRoom(workspaceId, boardId)}:viewer:${userId}`
 const userRoom = (userId: string) => `user:${userId}`
 
 let realtimeServer: SyncBoardIo | null = null
@@ -79,9 +84,35 @@ async function joinWorkspace(
     return
   }
 
-  socket.data.workspaceRoles[workspaceId] = access.role
+  await setWorkspaceRole(socket, workspaceId, access.role)
   await socket.join(workspaceRoom(workspaceId))
   if (isRoomJoinAcknowledgement(acknowledge)) acknowledge({ ok: true })
+}
+
+async function setWorkspaceRole(
+  socket: Pick<SyncBoardSocket, 'join' | 'leave' | 'rooms' | 'data'>,
+  workspaceId: string,
+  role: WorkspaceRole,
+): Promise<void> {
+  if (hasWorkspacePermission(role, 'viewActivity')) {
+    await socket.join(activityRoom(workspaceId))
+  } else {
+    await socket.leave(activityRoom(workspaceId))
+  }
+
+  const boardPrefix = `board:${workspaceId}:`
+  const joinedBoardIds = [...socket.rooms]
+    .map((room) => (room.startsWith(boardPrefix) ? room.slice(boardPrefix.length) : ''))
+    .filter((boardId) => objectIdSchema.safeParse(boardId).success)
+  await Promise.all(
+    joinedBoardIds.flatMap((boardId) => {
+      const viewerRooms = [
+        viewerBoardRoom(workspaceId, boardId),
+        viewerCardRoom(workspaceId, boardId, socket.data.userId),
+      ]
+      return viewerRooms.map((room) => (role === 'Viewer' ? socket.join(room) : socket.leave(room)))
+    }),
+  )
 }
 
 async function joinBoard(
@@ -114,23 +145,23 @@ async function joinBoard(
     return
   }
 
-  socket.data.workspaceRoles[workspaceId] = access.role
   await socket.join(boardRoom(workspaceId, boardId))
+  await setWorkspaceRole(socket, workspaceId, access.role)
   if (isRoomJoinAcknowledgement(acknowledge)) acknowledge({ ok: true })
 }
 
 async function leaveWorkspaceRooms(
-  socket: Pick<SyncBoardSocket, 'rooms' | 'leave' | 'data'>,
+  socket: Pick<SyncBoardSocket, 'rooms' | 'leave'>,
   workspaceId: string,
 ): Promise<void> {
   await socket.leave(workspaceRoom(workspaceId))
+  await socket.leave(activityRoom(workspaceId))
   const boardPrefix = `board:${workspaceId}:`
   await Promise.all(
     [...socket.rooms]
       .filter((room) => room.startsWith(boardPrefix))
       .map((room) => socket.leave(room)),
   )
-  delete socket.data.workspaceRoles[workspaceId]
 }
 
 export function attachSocketServer(httpServer: HttpServer): SyncBoardIo {
@@ -177,7 +208,6 @@ export function attachSocketServer(httpServer: HttpServer): SyncBoardIo {
 
       socket.data.userId = user.id
       socket.data.tokenExpiresAt = payload.exp * 1000
-      socket.data.workspaceRoles = {}
       next()
     } catch {
       next(new Error('Authentication required.'))
@@ -207,7 +237,12 @@ export function attachSocketServer(httpServer: HttpServer): SyncBoardIo {
     socket.on('board:leave', (input) => {
       const parsed = boardJoinSchema.safeParse(input)
       if (!parsed.success) return
-      void socket.leave(boardRoom(parsed.data.workspaceId, parsed.data.boardId))
+      const { workspaceId, boardId } = parsed.data
+      void Promise.all([
+        socket.leave(boardRoom(workspaceId, boardId)),
+        socket.leave(viewerBoardRoom(workspaceId, boardId)),
+        socket.leave(viewerCardRoom(workspaceId, boardId, socket.data.userId)),
+      ])
     })
     socket.on('disconnect', () => clearTimeout(expiryTimer))
   })
@@ -242,7 +277,7 @@ export function broadcastWorkspaceEvent(
 }
 
 export function broadcastActivity(workspaceId: string, activity: RealtimeActivity): void {
-  realtimeServer?.to(workspaceRoom(workspaceId)).emit('activity:created', activity)
+  realtimeServer?.to(activityRoom(workspaceId)).emit('activity:created', activity)
 }
 
 export function deliverNotification(
@@ -264,13 +299,20 @@ export function broadcastBoardEvent(
   workspaceId: string,
   boardId: string,
   emission: RealtimeEmission,
+  viewerRecipientIds?: string[],
 ): void {
   if (!realtimeServer) return
   const room = boardRoom(workspaceId, boardId)
-  let broadcast = realtimeServer.to(room)
+  let broadcast = realtimeServer.to(room).except(viewerBoardRoom(workspaceId, boardId))
   const excludedSocketId = initiatingSocketId(request, room)
   if (excludedSocketId) broadcast = broadcast.except(excludedSocketId)
   emitRealtimeEvent(broadcast, emission)
+
+  if (viewerRecipientIds !== undefined) {
+    for (const userId of new Set(viewerRecipientIds)) {
+      emitRealtimeEvent(realtimeServer.to(viewerCardRoom(workspaceId, boardId, userId)), emission)
+    }
+  }
 }
 
 function emitRealtimeEvent(
@@ -331,8 +373,9 @@ export async function notifyWorkspaceRoleChanged(
   const sockets = await fetchSockets(userRoom(userId))
   await Promise.all(
     sockets.map(async (socket) => {
-      if (!socket.rooms.has(workspaceRoom(workspaceId))) return
-      socket.data.workspaceRoles[workspaceId] = role
+      if (socket.rooms.has(workspaceRoom(workspaceId))) {
+        await setWorkspaceRole(socket, workspaceId, role)
+      }
       socket.emit('workspace:role-changed', { workspaceId, role })
     }),
   )

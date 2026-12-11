@@ -1,9 +1,10 @@
 import { useState, type FormEvent } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { AuthError } from '../components/AuthError'
 import { AuthField } from '../components/AuthField'
 import { AuthShell } from '../components/AuthShell'
 import { getAuthErrorMessage } from '../features/auth/auth.api'
+import { getAuthRedirectState } from '../features/auth/auth-navigation'
 import { useAuthStore } from '../features/auth/auth.store'
 import {
   getFieldErrors,
@@ -14,6 +15,9 @@ import {
 const emptyForm: LoginFormValues = { email: '', password: '' }
 
 export function LoginPage() {
+  const location = useLocation()
+  const authRedirectState = getAuthRedirectState(location.state)
+  const isInvitationRedirect = authRedirectState?.from.pathname === '/invitations/accept'
   const login = useAuthStore((state) => state.login)
   const initializationError = useAuthStore((state) => state.initializationError)
   const [values, setValues] = useState(emptyForm)
@@ -45,11 +49,19 @@ export function LoginPage() {
   return (
     <AuthShell
       title="Welcome back"
-      description="Sign in to pick up where your team left off."
+      description={
+        isInvitationRedirect
+          ? 'Sign in with the email address that received your workspace invitation. Use your 6-digit PIN or, for an existing account, your previous password.'
+          : 'Sign in with your 6-digit PIN. Existing accounts can continue using their previous password.'
+      }
       footer={
         <>
           New to SyncBoard?{' '}
-          <Link to="/signup" className="font-semibold text-cyan-300 hover:text-cyan-200">
+          <Link
+            to="/signup"
+            state={authRedirectState}
+            className="font-semibold text-cyan-300 hover:text-cyan-200"
+          >
             Create an account
           </Link>
         </>
@@ -72,10 +84,10 @@ export function LoginPage() {
         />
         <AuthField
           id="password"
-          label="Password"
+          label="PIN or existing password"
           type="password"
           autoComplete="current-password"
-          placeholder="Your password"
+          placeholder="6-digit PIN (legacy accounts may use their old password)"
           value={values.password}
           error={fieldErrors.password}
           onChange={(event) => setValues({ ...values, password: event.target.value })}

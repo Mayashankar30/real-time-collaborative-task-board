@@ -152,7 +152,8 @@ export const createBoardController: RequestHandler = controller(async (request, 
 
 export const getBoardController: RequestHandler = controller(async (request, response) => {
   const access = getWorkspaceAccess(request)
-  const board = await getBoardDetails(access.workspaceId, getBoardId(request))
+  const viewerId = access.role === 'Viewer' ? getActor(request).id : undefined
+  const board = await getBoardDetails(access.workspaceId, getBoardId(request), viewerId)
   response.status(200).json({ board })
 })
 
@@ -377,15 +378,21 @@ export const createCardController: RequestHandler = controller(async (request, r
       ],
     })
   }
-  broadcastBoardEvent(request, access.workspaceId, boardId, {
-    event: 'card:created',
-    payload: {
-      workspaceId: access.workspaceId,
-      boardId,
-      entityId: card.id,
-      data: realtimeCard(card),
+  broadcastBoardEvent(
+    request,
+    access.workspaceId,
+    boardId,
+    {
+      event: 'card:created',
+      payload: {
+        workspaceId: access.workspaceId,
+        boardId,
+        entityId: card.id,
+        data: realtimeCard(card),
+      },
     },
-  })
+    card.assigneeId ? [card.assigneeId] : [],
+  )
   response.status(201).json({ card })
 })
 
@@ -480,15 +487,25 @@ export const updateCardController: RequestHandler = controller(async (request, r
       ],
     })
   }
-  broadcastBoardEvent(request, access.workspaceId, boardId, {
-    event: 'card:updated',
-    payload: {
-      workspaceId: access.workspaceId,
-      boardId,
-      entityId: card.id,
-      data: realtimeCard(card),
+  broadcastBoardEvent(
+    request,
+    access.workspaceId,
+    boardId,
+    {
+      event: 'card:updated',
+      payload: {
+        workspaceId: access.workspaceId,
+        boardId,
+        entityId: card.id,
+        data: realtimeCard(card),
+      },
     },
-  })
+    [
+      ...new Set(
+        [previousCard?.assigneeId, card.assigneeId].filter((id): id is string => Boolean(id)),
+      ),
+    ],
+  )
   response.status(200).json({ card })
 })
 
@@ -528,24 +545,36 @@ export const deleteCardController: RequestHandler = controller(async (request, r
         : [],
     })
   }
-  broadcastBoardEvent(request, access.workspaceId, boardId, {
-    event: 'card:deleted',
-    payload: {
-      workspaceId: access.workspaceId,
-      boardId,
-      entityId: cardId,
-    },
-  })
-  for (const card of updatedCards) {
-    broadcastBoardEvent(request, access.workspaceId, boardId, {
-      event: 'card:reordered',
+  broadcastBoardEvent(
+    request,
+    access.workspaceId,
+    boardId,
+    {
+      event: 'card:deleted',
       payload: {
         workspaceId: access.workspaceId,
         boardId,
-        entityId: card.id,
-        data: realtimeCard(card),
+        entityId: cardId,
       },
-    })
+    },
+    previousCard?.assigneeId ? [previousCard.assigneeId] : [],
+  )
+  for (const card of updatedCards) {
+    broadcastBoardEvent(
+      request,
+      access.workspaceId,
+      boardId,
+      {
+        event: 'card:reordered',
+        payload: {
+          workspaceId: access.workspaceId,
+          boardId,
+          entityId: card.id,
+          data: realtimeCard(card),
+        },
+      },
+      card.assigneeId ? [card.assigneeId] : [],
+    )
   }
   response.status(200).json({ updatedCards })
 })
@@ -601,16 +630,22 @@ export const moveCardController: RequestHandler = controller(async (request, res
   for (const updatedCard of updatedCards) {
     const isMovedCard = updatedCard.id === card.id
     const event = isMovedCard && sourceListId !== card.listId ? 'card:moved' : 'card:reordered'
-    broadcastBoardEvent(request, access.workspaceId, boardId, {
-      event,
-      payload: {
-        workspaceId: access.workspaceId,
-        boardId,
-        entityId: updatedCard.id,
-        data: realtimeCard(updatedCard),
-        ...(isMovedCard ? { sourceListId } : {}),
+    broadcastBoardEvent(
+      request,
+      access.workspaceId,
+      boardId,
+      {
+        event,
+        payload: {
+          workspaceId: access.workspaceId,
+          boardId,
+          entityId: updatedCard.id,
+          data: realtimeCard(updatedCard),
+          ...(isMovedCard ? { sourceListId } : {}),
+        },
       },
-    })
+      updatedCard.assigneeId ? [updatedCard.assigneeId] : [],
+    )
   }
   response.status(200).json({ card, updatedCards })
 })

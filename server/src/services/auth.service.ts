@@ -7,6 +7,55 @@ import { ApiError } from '../errors/api-error.js'
 import { User } from '../models/user.model.js'
 
 const BCRYPT_ROUNDS = 12
+const MAX_FAILED_LOGIN_ATTEMPTS = 5
+const LOGIN_LOCKOUT_DURATION_MS = 15 * 60 * 1000
+const DUMMY_PASSWORD_HASH = bcrypt.hash('syncboard-invalid-login-credential', BCRYPT_ROUNDS)
+const pinPattern = /^\d{6}$/
+
+async function compareDummyPassword(password: string): Promise<void> {
+  await bcrypt.compare(password, await DUMMY_PASSWORD_HASH)
+}
+
+async function recordFailedLogin(userId: Types.ObjectId, now: Date): Promise<void> {
+  const resetExpiredLock = {
+    $and: [
+      { $ne: [{ $ifNull: ['$loginLockedUntil', null] }, null] },
+      { $lte: ['$loginLockedUntil', now] },
+    ],
+  }
+
+  await User.collection.updateOne(
+    {
+      _id: userId,
+      $or: [{ loginLockedUntil: { $exists: false } }, { loginLockedUntil: { $lte: now } }],
+    },
+    [
+      {
+        $set: {
+          loginFailedAttempts: {
+            $add: [
+              {
+                $cond: [resetExpiredLock, 0, { $ifNull: ['$loginFailedAttempts', 0] }],
+              },
+              1,
+            ],
+          },
+        },
+      },
+      {
+        $set: {
+          loginLockedUntil: {
+            $cond: [
+              { $gte: ['$loginFailedAttempts', MAX_FAILED_LOGIN_ATTEMPTS] },
+              new Date(now.getTime() + LOGIN_LOCKOUT_DURATION_MS),
+              '$$REMOVE',
+            ],
+          },
+        },
+      },
+    ],
+  )
+}
 
 function toAuthenticatedUser(user: {
   _id: Types.ObjectId
@@ -36,6 +85,7 @@ export async function registerUser(input: RegisterInput) {
       email: input.email,
       displayName: input.displayName,
       passwordHash,
+      credentialType: 'pin',
     })
 
     return {
@@ -52,9 +102,39 @@ export async function registerUser(input: RegisterInput) {
 }
 
 export async function loginUser(input: LoginInput) {
-  const user = await User.findOne({ email: input.email }).select('+passwordHash')
+  const user = await User.findOne({ email: input.email }).select(
+    '+passwordHash +credentialType +loginFailedAttempts +loginLockedUntil',
+  )
+  const now = new Date()
 
-  if (!user || !(await bcrypt.compare(input.password, user.passwordHash))) {
+  if (!user) {
+    await compareDummyPassword(input.password)
+    throw new ApiError(401, 'Invalid email or password.')
+  }
+
+  if (user.loginLockedUntil && user.loginLockedUntil > now) {
+    await compareDummyPassword(input.password)
+    throw new ApiError(401, 'Invalid email or password.')
+  }
+
+  const pinFormatValid = user.credentialType !== 'pin' || pinPattern.test(input.password)
+  const passwordMatches = pinFormatValid
+    ? await bcrypt.compare(input.password, user.passwordHash)
+    : (await compareDummyPassword(input.password), false)
+
+  if (!passwordMatches) {
+    await recordFailedLogin(user._id, now)
+    throw new ApiError(401, 'Invalid email or password.')
+  }
+
+  const loginState = await User.updateOne(
+    {
+      _id: user._id,
+      $or: [{ loginLockedUntil: { $exists: false } }, { loginLockedUntil: { $lte: new Date() } }],
+    },
+    { $set: { loginFailedAttempts: 0 }, $unset: { loginLockedUntil: 1 } },
+  )
+  if (!loginState.matchedCount) {
     throw new ApiError(401, 'Invalid email or password.')
   }
 

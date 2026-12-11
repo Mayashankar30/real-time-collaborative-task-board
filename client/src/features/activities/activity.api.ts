@@ -16,6 +16,16 @@ const activitySchema = z.object({
 
 export type ActivityItem = z.infer<typeof activitySchema>
 
+export class ActivityApiError extends Error {
+  public readonly status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = 'ActivityApiError'
+    this.status = status
+  }
+}
+
 const activityPageSchema = z.object({
   activities: z.array(activitySchema),
   nextCursor: z.string().nullable(),
@@ -43,7 +53,7 @@ export async function fetchActivity(workspaceId: string, boardId?: string, curso
       typeof payload.error === 'string'
         ? payload.error
         : 'Unable to load activity history.'
-    throw new Error(message)
+    throw new ActivityApiError(message, response.status)
   }
   const result = activityPageSchema.safeParse(payload)
   if (!result.success) throw new Error('The server returned an invalid activity response.')

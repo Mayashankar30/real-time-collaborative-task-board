@@ -28,7 +28,7 @@ const memberSchema = z.object({
   userId: z.string(),
   email: z.string(),
   displayName: z.string(),
-  role: workspaceRoleSchema,
+  role: workspaceRoleSchema.optional(),
   joinedAt: z.string().nullable(),
 })
 

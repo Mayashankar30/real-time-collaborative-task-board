@@ -127,7 +127,17 @@ export const listWorkspaceMembersController: RequestHandler = controller(
   async (request, response) => {
     const access = getWorkspaceAccess(request)
     const members = await listWorkspaceMembers(access.workspaceId, access.ownerId)
-    response.status(200).json({ members })
+    const visibleMembers =
+      access.role === 'Viewer'
+        ? members.map(({ id, userId, email, displayName, joinedAt }) => ({
+            id,
+            userId,
+            email,
+            displayName,
+            joinedAt,
+          }))
+        : members
+    response.status(200).json({ members: visibleMembers })
   },
 )
 

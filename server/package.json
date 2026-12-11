@@ -6,8 +6,8 @@
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "build": "tsc -p tsconfig.json",
-    "test:offline": "tsx --test ../client/tests/offline.mutations.test.ts",
-    "test": "tsx --test --test-concurrency=1 src/middleware/error-handler.test.ts src/workspaces/workspace.permissions.test.ts src/search/search.api.test.ts src/collaboration/activity.api.test.ts src/workspaces/workspace.api.test.ts src/boards/board.api.test.ts src/realtime/socket.api.test.ts",
+    "test:offline": "tsx --test ../client/tests/offline.mutations.test.ts ../client/tests/board-visibility.test.ts",
+    "test": "tsx --test --test-concurrency=1 src/middleware/error-handler.test.ts src/auth/auth.schemas.test.ts src/auth/auth.api.test.ts src/workspaces/workspace.permissions.test.ts src/search/search.api.test.ts src/collaboration/activity.api.test.ts src/workspaces/workspace.api.test.ts src/boards/board.api.test.ts src/realtime/socket.api.test.ts",
     "start": "node dist/server.js"
   },
   "dependencies": {

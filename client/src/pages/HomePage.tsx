@@ -28,7 +28,8 @@ const buttonClass =
 const fieldClass =
   'w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-slate-100 outline-none placeholder:text-slate-500 focus:border-cyan-400'
 
-function mayManageMember(actorRole: WorkspaceRole, targetRole: WorkspaceRole): boolean {
+function mayManageMember(actorRole: WorkspaceRole, targetRole: WorkspaceRole | undefined): boolean {
+  if (!targetRole) return false
   if (targetRole === 'Owner') return false
   if (actorRole === 'Owner') return true
   return actorRole === 'Admin' && (targetRole === 'Member' || targetRole === 'Viewer')
@@ -359,7 +360,7 @@ export function HomePage() {
               >
                 {workspaces.map((workspace) => (
                   <option key={workspace.id} value={workspace.id}>
-                    {workspace.name} · {workspace.role}
+                    {workspace.name}
                   </option>
                 ))}
               </select>
@@ -447,9 +448,11 @@ export function HomePage() {
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div className="min-w-0 flex-1">
                     <p className="text-xs font-semibold uppercase tracking-[0.18em] text-cyan-300">
-                      {activeWorkspace.role} workspace
+                      {activeWorkspace.role === 'Viewer'
+                        ? 'Workspace overview'
+                        : `${activeWorkspace.role} workspace`}
                     </p>
-                    {isEditing ? (
+                    {canEditWorkspace && isEditing ? (
                       <WorkspaceEditForm
                         key={activeWorkspace.id}
                         initialName={activeWorkspace.name}
@@ -492,9 +495,11 @@ export function HomePage() {
                   <span className="rounded-full border border-slate-700 px-3 py-1.5">
                     {activeMemberCount} {activeMemberCount === 1 ? 'member' : 'members'}
                   </span>
-                  <span className="rounded-full border border-slate-700 px-3 py-1.5">
-                    Your role: {activeWorkspace.role}
-                  </span>
+                  {activeWorkspace.role !== 'Viewer' && (
+                    <span className="rounded-full border border-slate-700 px-3 py-1.5">
+                      Your role: {activeWorkspace.role}
+                    </span>
+                  )}
                 </div>
                 <Link
                   to={`/workspaces/${activeWorkspace.id}/boards`}
@@ -520,7 +525,9 @@ export function HomePage() {
                 </div>
                 <div className="mt-5 divide-y divide-slate-800">
                   {visibleMembers.map((member) => {
-                    const canManage = mayManageMember(activeWorkspace.role, member.role)
+                    const canManage =
+                      activeWorkspace.role !== 'Viewer' &&
+                      mayManageMember(activeWorkspace.role, member.role)
                     return (
                       <div
                         key={member.id}
@@ -531,32 +538,34 @@ export function HomePage() {
                           <p className="truncate text-xs text-slate-400">{member.email}</p>
                         </div>
                         <div className="flex items-center gap-2">
-                          {member.role === 'Owner' || !canManage ? (
-                            <span className="rounded-full border border-slate-700 px-3 py-1.5 text-xs text-slate-300">
-                              {member.role}
-                            </span>
-                          ) : (
-                            <select
-                              aria-label={`Role for ${member.displayName}`}
-                              className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-slate-200"
-                              value={member.role}
-                              onChange={(event) =>
-                                void handleRoleChange(
-                                  member,
-                                  event.target.value as WorkspaceMemberRole,
-                                )
-                              }
-                            >
-                              {(activeWorkspace.role === 'Owner'
-                                ? ['Admin', 'Member', 'Viewer']
-                                : ['Member', 'Viewer']
-                              ).map((role) => (
-                                <option key={role} value={role}>
-                                  {role}
-                                </option>
-                              ))}
-                            </select>
-                          )}
+                          {activeWorkspace.role !== 'Viewer' &&
+                            member.role &&
+                            (member.role === 'Owner' || !canManage ? (
+                              <span className="rounded-full border border-slate-700 px-3 py-1.5 text-xs text-slate-300">
+                                {member.role}
+                              </span>
+                            ) : (
+                              <select
+                                aria-label={`Role for ${member.displayName}`}
+                                className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-slate-200"
+                                value={member.role}
+                                onChange={(event) =>
+                                  void handleRoleChange(
+                                    member,
+                                    event.target.value as WorkspaceMemberRole,
+                                  )
+                                }
+                              >
+                                {(activeWorkspace.role === 'Owner'
+                                  ? ['Admin', 'Member', 'Viewer']
+                                  : ['Member', 'Viewer']
+                                ).map((role) => (
+                                  <option key={role} value={role}>
+                                    {role}
+                                  </option>
+                                ))}
+                              </select>
+                            ))}
                           {canManage && (
                             <button
                               type="button"

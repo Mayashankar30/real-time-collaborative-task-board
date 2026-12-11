@@ -13,7 +13,11 @@ let socket: SyncBoardSocket | null = null
 function getOrCreateSocket(): SyncBoardSocket {
   if (socket) return socket
 
-  socket = io(import.meta.env.VITE_API_URL || window.location.origin, {
+  const socketUrl = import.meta.env.DEV
+    ? window.location.origin
+    : import.meta.env.VITE_API_URL || window.location.origin
+
+  socket = io(socketUrl, {
     autoConnect: false,
     withCredentials: true,
     reconnection: true,

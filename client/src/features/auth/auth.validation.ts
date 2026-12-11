@@ -7,13 +7,7 @@ const emailSchema = z
   .max(254, 'Email address is too long.')
   .transform((email) => email.toLowerCase())
 
-const passwordSchema = z
-  .string()
-  .min(12, 'Use at least 12 characters.')
-  .max(72, 'Password must be 72 characters or fewer.')
-  .refine((password) => new TextEncoder().encode(password).byteLength <= 72, {
-    message: 'Password must be 72 bytes or fewer.',
-  })
+const pinSchema = z.string().regex(/^\d{6}$/, 'PIN must be exactly 6 numeric digits.')
 
 export const loginFormSchema = z.object({
   email: emailSchema,
@@ -30,7 +24,7 @@ export const signupFormSchema = z
   .object({
     displayName: z.string().trim().min(1, 'Enter your name.').max(80),
     email: emailSchema,
-    password: passwordSchema,
+    password: pinSchema,
     confirmPassword: z.string(),
   })
   .refine((values) => values.password === values.confirmPassword, {

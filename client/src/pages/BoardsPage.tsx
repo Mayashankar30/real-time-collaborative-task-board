@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { AuthError } from '../components/AuthError'
 import type {
@@ -53,6 +53,7 @@ import {
 } from '../features/offline/offline.mutations'
 import { useOfflineStore } from '../features/offline/offline.store'
 import { ActivityFeed } from '../features/activities/ActivityFeed'
+import { boardVisibleToRole } from '../features/boards/board-visibility'
 
 const fieldClass =
   'w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-slate-100 outline-none placeholder:text-slate-500 focus:border-cyan-400'
@@ -226,6 +227,7 @@ export function BoardsPage() {
 
   async function handleCreate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (!permissions.manageBoards) return
     if (!title.trim()) return
     setIsCreating(true)
     setError(null)
@@ -245,6 +247,7 @@ export function BoardsPage() {
   }
 
   async function handleRename(board: BoardSummary) {
+    if (!permissions.manageBoards) return
     const nextTitle = editingTitle.trim()
     if (!nextTitle || !editingBoardId) return
     setIsSaving(true)
@@ -264,6 +267,7 @@ export function BoardsPage() {
   }
 
   async function handleDelete(board: BoardSummary) {
+    if (!permissions.manageBoards) return
     if (!window.confirm(`Delete "${board.title}" and all of its lists and cards?`)) return
     setError(null)
     try {
@@ -298,7 +302,9 @@ export function BoardsPage() {
         <div className="mt-5 flex flex-wrap items-end justify-between gap-4">
           <div>
             <p className="text-xs font-semibold uppercase tracking-[0.18em] text-cyan-300">
-              {workspace?.role ?? 'Workspace'} boards
+              {workspace?.role === 'Viewer'
+                ? 'Workspace boards'
+                : `${workspace?.role ?? 'Workspace'} boards`}
             </p>
             <h1 className="mt-2 text-3xl font-semibold tracking-tight">Boards</h1>
             <p className="mt-2 text-sm text-slate-400">
@@ -356,7 +362,7 @@ export function BoardsPage() {
                 key={board.id}
                 className="rounded-2xl border border-slate-800 bg-slate-900/60 p-5 transition hover:border-slate-600"
               >
-                {editingBoardId === board.id ? (
+                {permissions.manageBoards && editingBoardId === board.id ? (
                   <div className="space-y-3">
                     <input
                       className={fieldClass}
@@ -779,11 +785,19 @@ export function BoardDetailPage() {
   const [isSavingCard, setIsSavingCard] = useState(false)
   const [draggedCardId, setDraggedCardId] = useState<string | null>(null)
   const [draggedListId, setDraggedListId] = useState<string | null>(null)
+  const visibleBoard = useMemo(
+    () => (board ? boardVisibleToRole(board, workspace?.role, user?.id) : null),
+    [board, user?.id, workspace?.role],
+  )
   const selectedCard =
-    activeCard && board
-      ? (board.lists.flatMap((list) => list.cards).find((card) => card.id === activeCard.id) ??
-        activeCard)
-      : activeCard
+    activeCard && visibleBoard
+      ? (visibleBoard.lists
+          .flatMap((list) => list.cards)
+          .find((card) => card.id === activeCard.id) ??
+        (workspace?.role === 'Viewer' ? null : activeCard))
+      : workspace?.role === 'Viewer'
+        ? null
+        : activeCard
 
   useEffect(() => {
     void loadWorkspaces()
@@ -799,8 +813,11 @@ export function BoardDetailPage() {
     ])
       .then(([nextBoard, nextMembers, operations]) => {
         if (!active) return
-        const mergedBoard = applyOfflineOperations(nextBoard, operations)
-        setBoard(mergedBoard)
+        const mergedBoard =
+          workspace && workspace.role !== 'Viewer'
+            ? applyOfflineOperations(nextBoard, operations)
+            : nextBoard
+        setBoard(boardVisibleToRole(mergedBoard, workspace?.role, user?.id))
         setMembers(nextMembers)
         setBoardSource(useOfflineStore.getState().connectionStatus === 'online' ? 'live' : 'cached')
         setError(null)
@@ -814,21 +831,21 @@ export function BoardDetailPage() {
     return () => {
       active = false
     }
-  }, [workspaceId, boardId, requestKey, user])
+  }, [workspaceId, boardId, requestKey, user, workspace])
 
   useEffect(() => {
-    if (!board || !user) return
-    void cacheBoard(user.id, workspaceId, board).catch((cause: unknown) => {
+    if (!visibleBoard || !user) return
+    void cacheBoard(user.id, workspaceId, visibleBoard).catch((cause: unknown) => {
       useOfflineStore
         .getState()
         .setStorageError(cause instanceof Error ? cause.message : 'Unable to cache this board.')
     })
-  }, [board, user, workspaceId])
+  }, [visibleBoard, user, workspaceId])
 
   useEffect(() => {
-    if (!board) return
+    if (!visibleBoard) return
     if (searchCardId) {
-      const card = board.lists
+      const card = visibleBoard.lists
         .flatMap((list) => list.cards)
         .find((item) => item.id === searchCardId)
       if (!card || activeCard?.id === card.id) return
@@ -849,14 +866,15 @@ export function BoardDetailPage() {
       })
       return () => window.cancelAnimationFrame(frame)
     }
-  }, [activeCard?.id, board, boardId, searchCardId, searchListId])
+  }, [activeCard?.id, visibleBoard, boardId, searchCardId, searchListId])
 
   useEffect(() => {
     if (!user) return
     const handleOfflineBoardUpdate = (event: Event) => {
       const detail = (event as CustomEvent<{ board: BoardDetails }>).detail
       if (detail?.board.id !== boardId) return
-      setBoard(detail.board)
+      if (workspace?.role === 'Viewer') return
+      setBoard(boardVisibleToRole(detail.board, workspace?.role, user.id))
       setBoardSource(useOfflineStore.getState().connectionStatus === 'online' ? 'live' : 'cached')
       if (
         activeCard &&
@@ -869,7 +887,7 @@ export function BoardDetailPage() {
     window.addEventListener('syncboard:offline-board-updated', handleOfflineBoardUpdate)
     return () =>
       window.removeEventListener('syncboard:offline-board-updated', handleOfflineBoardUpdate)
-  }, [activeCard, boardId, user])
+  }, [activeCard, boardId, user, workspace])
 
   useEffect(() => {
     const socket = getRealtimeSocket()
@@ -894,7 +912,11 @@ export function BoardDetailPage() {
           fetchBoard(workspaceId, boardId),
           user ? getOfflineOperations(user.id) : Promise.resolve([]),
         ])
-        setBoard(applyOfflineOperations(latestBoard, operations))
+        const mergedBoard =
+          workspace && workspace.role !== 'Viewer'
+            ? applyOfflineOperations(latestBoard, operations)
+            : latestBoard
+        setBoard(boardVisibleToRole(mergedBoard, workspace?.role, user?.id))
         setBoardSource('live')
       } catch {
         setError('Unable to refresh live board data. Reconnecting…')
@@ -1071,7 +1093,7 @@ export function BoardDetailPage() {
       socket.emit('board:leave', { workspaceId, boardId })
       socket.emit('workspace:leave', { workspaceId })
     }
-  }, [workspaceId, boardId, navigate, user])
+  }, [workspaceId, boardId, navigate, user, workspace])
 
   function isDefinitelyOffline(): boolean {
     return (
@@ -1150,6 +1172,7 @@ export function BoardDetailPage() {
 
   async function handleAddList(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (!permissions.manageLists) return
     if (!newListTitle.trim() || !board) return
     setError(null)
     try {
@@ -1163,6 +1186,7 @@ export function BoardDetailPage() {
   }
 
   async function handleRenameList(list: BoardList) {
+    if (!permissions.manageLists) return
     if (!editingListTitle.trim()) return
     setError(null)
     try {
@@ -1184,6 +1208,7 @@ export function BoardDetailPage() {
   }
 
   async function handleDeleteList(list: BoardList) {
+    if (!permissions.manageLists) return
     if (!window.confirm(`Delete "${list.title}" and its cards?`)) return
     setError(null)
     try {
@@ -1199,6 +1224,7 @@ export function BoardDetailPage() {
   }
 
   async function handleSaveCard(input: CardInput) {
+    if (!permissions.manageCards) return
     if (!board || !modalListId) return
     setIsSavingCard(true)
     setError(null)
@@ -1263,6 +1289,7 @@ export function BoardDetailPage() {
   }
 
   async function handleDeleteCard() {
+    if (!permissions.manageCards) return
     if (!selectedCard || !window.confirm(`Delete "${selectedCard.title}"?`)) return
     setError(null)
     setConflictCard(null)
@@ -1440,7 +1467,9 @@ export function BoardDetailPage() {
   async function handleListDrop(event: DragEvent<HTMLElement>, targetListId: string) {
     event.preventDefault()
     event.stopPropagation()
-    if (!draggedListId || !board || draggedListId === targetListId) return
+    if (!permissions.manageLists || !draggedListId || !board || draggedListId === targetListId) {
+      return
+    }
     const snapshot = board
     const lists = [...board.lists]
     const sourceIndex = lists.findIndex((list) => list.id === draggedListId)
@@ -1474,7 +1503,7 @@ export function BoardDetailPage() {
     )
   }
 
-  if (!board) {
+  if (!visibleBoard) {
     return (
       <main className="min-h-screen bg-slate-950 text-slate-100">
         <BoardHeader workspaceName={workspace?.name ?? 'Workspace'} />
@@ -1491,8 +1520,9 @@ export function BoardDetailPage() {
     )
   }
 
+  const displayBoard = visibleBoard
   const cardForModal = selectedCard
-  const modalListTitle = board.lists.find((list) => list.id === modalListId)?.title ?? 'Card'
+  const modalListTitle = displayBoard.lists.find((list) => list.id === modalListId)?.title ?? 'Card'
 
   return (
     <main className="min-h-screen bg-slate-950 text-slate-100">
@@ -1507,20 +1537,26 @@ export function BoardDetailPage() {
         <div className="mt-5 flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-3">
-              <h1 className="break-words text-3xl font-semibold tracking-tight">{board.title}</h1>
-              <span className="rounded-full border border-slate-700 px-3 py-1 text-xs text-slate-400">
-                {workspace?.role ?? 'Member'}
-              </span>
+              <h1 className="break-words text-3xl font-semibold tracking-tight">
+                {displayBoard.title}
+              </h1>
+              {workspace && workspace.role !== 'Viewer' && (
+                <span className="rounded-full border border-slate-700 px-3 py-1 text-xs text-slate-400">
+                  {workspace.role}
+                </span>
+              )}
             </div>
             <p className="mt-2 max-w-3xl text-sm text-slate-400">
-              {board.description || 'Plan, prioritize, and move work forward.'}
+              {displayBoard.description || 'Plan, prioritize, and move work forward.'}
             </p>
             {(boardSource === 'cached' || connectionStatus === 'offline') && (
               <p
                 role="status"
                 className="mt-3 inline-flex rounded-full border border-amber-800/70 bg-amber-950/30 px-3 py-1 text-xs text-amber-200"
               >
-                Cached board · offline changes will sync when connected
+                {permissions.manageCards
+                  ? 'Cached board · offline changes will sync when connected'
+                  : 'Cached board · read-only'}
               </p>
             )}
           </div>
@@ -1539,7 +1575,7 @@ export function BoardDetailPage() {
             <AuthError message={error} />
           </div>
         )}
-        {conflictCard && !selectedCard && (
+        {permissions.manageCards && conflictCard && !selectedCard && (
           <div
             role="alert"
             className="mt-5 flex max-w-3xl flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-800/70 bg-amber-950/30 p-3"
@@ -1552,7 +1588,7 @@ export function BoardDetailPage() {
             </button>
           </div>
         )}
-        {isCreatingList && (
+        {permissions.manageLists && isCreatingList && (
           <form
             className="mt-5 flex max-w-xl flex-wrap gap-2 rounded-xl border border-slate-800 bg-slate-900/70 p-3"
             onSubmit={(event) => void handleAddList(event)}
@@ -1578,7 +1614,7 @@ export function BoardDetailPage() {
             </button>
           </form>
         )}
-        {board.lists.length === 0 ? (
+        {displayBoard.lists.length === 0 ? (
           <div className="mt-8 rounded-2xl border border-dashed border-slate-700 bg-slate-900/40 px-6 py-16 text-center">
             <p className="text-lg font-semibold">Start with a list</p>
             <p className="mt-2 text-sm text-slate-400">
@@ -1589,12 +1625,14 @@ export function BoardDetailPage() {
           </div>
         ) : (
           <div className="mt-7 flex min-h-[55vh] items-start gap-4 overflow-x-auto pb-5">
-            {board.lists.map((list) => (
+            {displayBoard.lists.map((list) => (
               <section
                 key={list.id}
                 id={`board-list-${list.id}`}
                 className="w-[min(86vw,340px)] shrink-0 rounded-2xl border border-slate-800 bg-slate-900/60 p-3 sm:w-[320px]"
-                onDragOver={(event) => event.preventDefault()}
+                onDragOver={(event) => {
+                  if (permissions.manageCards || permissions.manageLists) event.preventDefault()
+                }}
                 onDrop={(event) => {
                   if (draggedListId) void handleListDrop(event, list.id)
                   else void handleCardDrop(event, list.id)
@@ -1606,7 +1644,7 @@ export function BoardDetailPage() {
                   onDragStart={(event) => handleListDragStart(event, list.id)}
                   onDragEnd={() => setDraggedListId(null)}
                 >
-                  {editingListId === list.id ? (
+                  {permissions.manageLists && editingListId === list.id ? (
                     <form
                       className="flex min-w-0 flex-1 gap-2"
                       onSubmit={(event) => {
@@ -1657,7 +1695,9 @@ export function BoardDetailPage() {
                 </div>
                 <div
                   className="min-h-12 space-y-2 rounded-xl"
-                  onDragOver={(event) => event.preventDefault()}
+                  onDragOver={(event) => {
+                    if (permissions.manageCards) event.preventDefault()
+                  }}
                   onDrop={(event) => {
                     if (draggedCardId) void handleCardDrop(event, list.id)
                   }}
@@ -1667,13 +1707,16 @@ export function BoardDetailPage() {
                       key={card.id}
                       draggable={permissions.manageCards}
                       onDragStart={(event) => {
+                        if (!permissions.manageCards) return
                         event.stopPropagation()
                         setDraggedCardId(card.id)
                         event.dataTransfer.effectAllowed = 'move'
                         event.dataTransfer.setData('text/plain', card.id)
                       }}
                       onDragEnd={() => setDraggedCardId(null)}
-                      onDragOver={(event) => event.preventDefault()}
+                      onDragOver={(event) => {
+                        if (permissions.manageCards) event.preventDefault()
+                      }}
                       onDrop={(event) => void handleCardDrop(event, list.id, card.id)}
                       className={`group rounded-xl border border-slate-700/80 bg-slate-950/80 p-3.5 shadow-sm transition hover:border-slate-600 ${
                         draggedCardId === card.id ? 'opacity-40' : ''
@@ -1735,7 +1778,9 @@ export function BoardDetailPage() {
                     </article>
                   ))}
                   {list.cards.length === 0 && (
-                    <p className="px-2 py-3 text-center text-xs text-slate-500">Drop a card here</p>
+                    <p className="px-2 py-3 text-center text-xs text-slate-500">
+                      {workspace?.role === 'Viewer' ? 'No assigned cards' : 'Drop a card here'}
+                    </p>
                   )}
                 </div>
                 {permissions.manageCards && (
@@ -1757,7 +1802,7 @@ export function BoardDetailPage() {
         <ActivityFeed workspaceId={workspaceId} boardId={boardId} />
       </div>
 
-      {modalListId && (
+      {modalListId && (selectedCard || permissions.manageCards) && (
         <CardDialog
           key={`${selectedCard?.id ?? `new-${modalListId}`}:${selectedCard?.version ?? 'new'}`}
           card={cardForModal}

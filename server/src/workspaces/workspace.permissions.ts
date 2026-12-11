@@ -10,6 +10,7 @@ const rolePermissions: Record<WorkspaceRole, ReadonlySet<WorkspacePermission>> =
     'manageBoards',
     'manageLists',
     'manageCards',
+    'viewActivity',
   ]),
   Admin: new Set([
     'view',
@@ -19,6 +20,7 @@ const rolePermissions: Record<WorkspaceRole, ReadonlySet<WorkspacePermission>> =
     'manageBoards',
     'manageLists',
     'manageCards',
+    'viewActivity',
   ]),
   Member: new Set(['view', 'manageCards']),
   Viewer: new Set(['view']),

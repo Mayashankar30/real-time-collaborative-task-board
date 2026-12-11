@@ -49,7 +49,7 @@ async function createUser(label: string): Promise<TestUser> {
   const response = await agent
     .post('/api/auth/register')
     .set('Origin', origin)
-    .send({ email, displayName: label, password: 'SyncBoard-Test-Password-123!' })
+    .send({ email, displayName: label, password: '123456' })
 
   assert.equal(response.status, 201)
   const setCookieHeader = response.headers['set-cookie']
@@ -98,6 +98,20 @@ function connectSocket(cookie?: string): Promise<ConnectedSocket> {
 function waitForEvent<Event>(socket: ClientSocket, eventName: string): Promise<Event> {
   return new Promise((resolve) => {
     socket.once(eventName, (payload: Event) => resolve(payload))
+  })
+}
+
+function didReceiveEvent(socket: ClientSocket, eventName: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      socket.off(eventName, handleEvent)
+      resolve(false)
+    }, 100)
+    const handleEvent = () => {
+      clearTimeout(timer)
+      resolve(true)
+    }
+    socket.once(eventName, handleEvent)
   })
 }
 
@@ -314,15 +328,16 @@ test('Socket.IO authenticates users, authorizes rooms, and relays persisted boar
     .post(`/api/workspaces/${workspaceId}/boards/${boardId}/lists/${firstListId}/cards`)
     .set('Origin', origin)
     .set('X-SyncBoard-Socket-Id', ownerSocket.id)
-    .send({ title: 'Write release notes' })
+    .send({ title: 'Write release notes', assigneeId: member.id })
   assert.equal(firstCardResponse.status, 201)
   const firstCardId = firstCardResponse.body.card.id as string
   assert.equal((await cardCreated).data?.id, firstCardId)
 
-  const secondCardCreated = waitForEvent<BoardRealtimeEvent<RealtimeCardSummary>>(
-    memberSocket,
-    'card:created',
-  )
+  let receivedUnassignedCard = false
+  const recordUnassignedCard = () => {
+    receivedUnassignedCard = true
+  }
+  memberSocket.once('card:created', recordUnassignedCard)
   const secondCardResponse = await owner.agent
     .post(`/api/workspaces/${workspaceId}/boards/${boardId}/lists/${firstListId}/cards`)
     .set('Origin', origin)
@@ -330,7 +345,22 @@ test('Socket.IO authenticates users, authorizes rooms, and relays persisted boar
     .send({ title: 'Verify deployment' })
   assert.equal(secondCardResponse.status, 201)
   const secondCardId = secondCardResponse.body.card.id as string
-  await secondCardCreated
+  await new Promise((resolve) => setTimeout(resolve, 75))
+  assert.equal(receivedUnassignedCard, false)
+  memberSocket.off('card:created', recordUnassignedCard)
+
+  const cardBeforeSocketAttempt = await Card.findById(firstCardId).lean()
+  assert.ok(cardBeforeSocketAttempt)
+  memberSocket.emit('card:update', {
+    workspaceId,
+    boardId,
+    cardId: firstCardId,
+    title: 'Unauthorized socket update',
+  })
+  await new Promise((resolve) => setTimeout(resolve, 75))
+  const cardAfterSocketAttempt = await Card.findById(firstCardId).lean()
+  assert.equal(cardAfterSocketAttempt?.title, cardBeforeSocketAttempt.title)
+  assert.equal(cardAfterSocketAttempt?.version, cardBeforeSocketAttempt.version)
 
   const cardUpdated = waitForEvent<BoardRealtimeEvent<RealtimeCardSummary>>(
     memberSocket,
@@ -372,10 +402,6 @@ test('Socket.IO authenticates users, authorizes rooms, and relays persisted boar
   assert.equal(moveResponse.status, 200)
   assert.equal((await cardMoved).data?.listId, secondListId)
 
-  const secondCardMoved = waitForEvent<BoardRealtimeEvent<RealtimeCardSummary>>(
-    memberSocket,
-    'card:moved',
-  )
   const firstCardReordered = waitForEvent<BoardRealtimeEvent<RealtimeCardSummary>>(
     memberSocket,
     'card:reordered',
@@ -386,7 +412,6 @@ test('Socket.IO authenticates users, authorizes rooms, and relays persisted boar
     .set('X-SyncBoard-Socket-Id', ownerSocket.id)
     .send({ listId: secondListId, position: 0, expectedVersion: 2 })
   assert.equal(secondMoveResponse.status, 200)
-  await secondCardMoved
   const shiftedCardEvent = await firstCardReordered
   assert.equal(shiftedCardEvent.entityId, firstCardId)
   assert.equal(shiftedCardEvent.data?.position, 1)
@@ -404,7 +429,11 @@ test('Socket.IO authenticates users, authorizes rooms, and relays persisted boar
   assert.equal(reorderCardResponse.status, 200, JSON.stringify(reorderCardResponse.body))
   assert.equal((await cardReordered).data?.position, 1)
 
-  const cardDeleted = waitForEvent<BoardRealtimeEvent>(memberSocket, 'card:deleted')
+  let receivedUnassignedDelete = false
+  const recordUnassignedDelete = () => {
+    receivedUnassignedDelete = true
+  }
+  memberSocket.once('card:deleted', recordUnassignedDelete)
   const compactedCard = waitForEvent<BoardRealtimeEvent<RealtimeCardSummary>>(
     memberSocket,
     'card:reordered',
@@ -415,7 +444,9 @@ test('Socket.IO authenticates users, authorizes rooms, and relays persisted boar
     .set('X-SyncBoard-Socket-Id', ownerSocket.id)
     .send({ expectedVersion: 3 })
   assert.equal(deleteCardResponse.status, 200)
-  assert.equal((await cardDeleted).entityId, secondCardId)
+  await new Promise((resolve) => setTimeout(resolve, 75))
+  assert.equal(receivedUnassignedDelete, false)
+  memberSocket.off('card:deleted', recordUnassignedDelete)
   const compactedCardEvent = await compactedCard
   assert.equal(compactedCardEvent.entityId, firstCardId)
   assert.equal(compactedCardEvent.data?.position, 0)
@@ -485,13 +516,18 @@ test('socket disconnect and reconnect requires rejoining authorized rooms', asyn
 })
 
 test('private notification events are delivered only to the authenticated recipient', async () => {
-  const [actor, recipient, outsider] = await Promise.all([
-    createUser('activity-actor'),
-    createUser('notification-recipient'),
-    createUser('notification-outsider'),
+  const [actor, admin, recipient, viewer, outsider] = await Promise.all([
+    createUser('activity-owner'),
+    createUser('activity-admin'),
+    createUser('activity-member'),
+    createUser('activity-viewer'),
+    createUser('activity-outsider'),
   ])
   const actorSocket = await connectSocket(actor.cookie)
+  const adminSocket = await connectSocket(admin.cookie)
+  const adminDetachedSocket = await connectSocket(admin.cookie)
   const recipientSocket = await connectSocket(recipient.cookie)
+  const viewerSocket = await connectSocket(viewer.cookie)
   const outsiderSocket = await connectSocket(outsider.cookie)
   const workspaceResponse = await actor.agent
     .post('/api/workspaces')
@@ -500,16 +536,36 @@ test('private notification events are delivered only to the authenticated recipi
   assert.equal(workspaceResponse.status, 201)
   const workspaceId = workspaceResponse.body.workspace.id as string
   workspaceIds.push(workspaceId)
-  await WorkspaceMember.create({
+  const adminMembership = await WorkspaceMember.create({
     workspaceId,
-    userId: recipient.id,
-    email: recipient.email,
-    role: 'Member',
+    userId: admin.id,
+    email: admin.email,
+    role: 'Admin',
     status: 'active',
     invitedBy: actor.id,
   })
+  await Promise.all([
+    WorkspaceMember.create({
+      workspaceId,
+      userId: recipient.id,
+      email: recipient.email,
+      role: 'Member',
+      status: 'active',
+      invitedBy: actor.id,
+    }),
+    WorkspaceMember.create({
+      workspaceId,
+      userId: viewer.id,
+      email: viewer.email,
+      role: 'Viewer',
+      status: 'active',
+      invitedBy: actor.id,
+    }),
+  ])
   assert.equal((await actorSocket.emitWithAck('workspace:join', { workspaceId })).ok, true)
+  assert.equal((await adminSocket.emitWithAck('workspace:join', { workspaceId })).ok, true)
   assert.equal((await recipientSocket.emitWithAck('workspace:join', { workspaceId })).ok, true)
+  assert.equal((await viewerSocket.emitWithAck('workspace:join', { workspaceId })).ok, true)
   assert.equal((await outsiderSocket.emitWithAck('workspace:join', { workspaceId })).ok, false)
 
   const received = waitForEvent<{ notification: RealtimeNotification; unreadCount: number }>(
@@ -517,6 +573,9 @@ test('private notification events are delivered only to the authenticated recipi
     'notification:created',
   )
   const activityReceived = waitForEvent<RealtimeActivity>(actorSocket, 'activity:created')
+  const adminActivityReceived = waitForEvent<RealtimeActivity>(adminSocket, 'activity:created')
+  const memberActivityReceived = didReceiveEvent(recipientSocket, 'activity:created')
+  const viewerActivityReceived = didReceiveEvent(viewerSocket, 'activity:created')
   let deliveredToActor = false
   let deliveredToOutsider = false
   let activityDeliveredToOutsider = false
@@ -549,6 +608,10 @@ test('private notification events are delivered only to the authenticated recipi
 
   const notificationEvent = await received
   const activityEvent = await activityReceived
+  const adminActivityEvent = await adminActivityReceived
+  assert.equal(adminActivityEvent.workspaceId, workspaceId)
+  assert.equal(await memberActivityReceived, false)
+  assert.equal(await viewerActivityReceived, false)
   assert.equal(notificationEvent.unreadCount, 1)
   assert.equal(notificationEvent.notification.message, 'A member invited you to a workspace.')
   assert.equal(activityEvent.workspaceId, workspaceId)
@@ -557,4 +620,32 @@ test('private notification events are delivered only to the authenticated recipi
   assert.equal(deliveredToActor, false)
   assert.equal(deliveredToOutsider, false)
   assert.equal(activityDeliveredToOutsider, false)
+
+  const roleChanged = waitForEvent<{ workspaceId: string; role: string }>(
+    adminSocket,
+    'workspace:role-changed',
+  )
+  const detachedRoleChanged = waitForEvent<{ workspaceId: string; role: string }>(
+    adminDetachedSocket,
+    'workspace:role-changed',
+  )
+  const roleResponse = await actor.agent
+    .patch(`/api/workspaces/${workspaceId}/members/${adminMembership.id}/role`)
+    .set('Origin', origin)
+    .send({ role: 'Member' })
+  assert.equal(roleResponse.status, 200)
+  assert.equal((await roleChanged).role, 'Member')
+  assert.equal((await detachedRoleChanged).role, 'Member')
+
+  const demotedActivity = didReceiveEvent(adminSocket, 'activity:created')
+  await publishCollaborationActivity({
+    eventKey: `socket-phase8:${process.pid}:${Date.now()}:after-demotion`,
+    workspaceId,
+    actorId: actor.id,
+    actorName: 'Activity Owner',
+    action: 'board.updated',
+    targetType: 'board',
+    details: 'updated a board after an admin role change',
+  })
+  assert.equal(await demotedActivity, false)
 })

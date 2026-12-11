@@ -1,4 +1,5 @@
 import { useOfflineStore } from './offline.store'
+import { resolveApiUrl } from './api-url'
 
 export class ApiUnavailableError extends Error {
   constructor() {
@@ -7,9 +8,15 @@ export class ApiUnavailableError extends Error {
   }
 }
 
+function getApiUrl(path: string): string {
+  return resolveApiUrl(path, import.meta.env.DEV ? undefined : import.meta.env.VITE_API_URL)
+}
+
 export async function fetchApi(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   try {
-    const response = await fetch(input, init)
+    const requestInput =
+      typeof input === 'string' && input.startsWith('/') ? getApiUrl(input) : input
+    const response = await fetch(requestInput, init)
     useOfflineStore.getState().setConnectionStatus(response.status >= 500 ? 'offline' : 'online')
     return response
   } catch {
@@ -31,7 +38,7 @@ export async function checkApiConnectivity(): Promise<boolean> {
   const controller = new AbortController()
   const timeout = window.setTimeout(() => controller.abort(), 5000)
   try {
-    const response = await fetch('/health/database', {
+    const response = await fetch(getApiUrl('/health/database'), {
       method: 'GET',
       cache: 'no-store',
       signal: controller.signal,

@@ -9,6 +9,7 @@ import { HomePage } from './pages/HomePage'
 import { WorkspaceInvitationPage } from './pages/WorkspaceInvitationPage'
 import { BoardDetailPage, BoardsPage } from './pages/BoardsPage'
 import { useWorkspaceStore } from './features/workspaces/workspace.store'
+import type { WorkspaceRole } from './features/workspaces/workspace.api'
 import { startConnectivityMonitor } from './features/offline/api-connectivity'
 import { OfflineStatusBar } from './features/offline/OfflineStatusBar'
 import { useOfflineStore } from './features/offline/offline.store'
@@ -33,7 +34,18 @@ function RealtimeLifecycle() {
         navigate('/')
       }
     }
-    const handleRoleChanged = () => {
+    const handleRoleChanged = ({
+      workspaceId,
+      role,
+    }: {
+      workspaceId: string
+      role: WorkspaceRole
+    }) => {
+      useWorkspaceStore.setState((state) => ({
+        workspaces: state.workspaces.map((workspace) =>
+          workspace.id === workspaceId ? { ...workspace, role } : workspace,
+        ),
+      }))
       void loadWorkspaces()
     }
     socket.on('workspace:access-revoked', handleAccessRevoked)
@@ -86,9 +98,9 @@ function App() {
           <Route path="/login" element={<LoginPage />} />
           <Route path="/signup" element={<SignupPage />} />
         </Route>
+        <Route path="/invitations/accept" element={<WorkspaceInvitationPage />} />
         <Route element={<ProtectedRoute />}>
           <Route path="/" element={<HomePage />} />
-          <Route path="/invitations/accept" element={<WorkspaceInvitationPage />} />
           <Route path="/workspaces/:workspaceId/boards" element={<BoardsPage />} />
           <Route path="/workspaces/:workspaceId/boards/:boardId" element={<BoardDetailPage />} />
         </Route>

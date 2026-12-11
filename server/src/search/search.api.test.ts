@@ -29,7 +29,7 @@ async function createUser(label: string): Promise<TestUser> {
   const response = await agent.post('/api/auth/register').set('Origin', origin).send({
     email,
     displayName: label,
-    password: 'SyncBoard-Test-Password-123!',
+    password: '123456',
   })
   assert.equal(response.status, 201)
   const id = response.body.user.id as string
@@ -79,10 +79,11 @@ after(async () => {
 })
 
 test('global search scopes access, filters results, and paginates safely', async () => {
-  const [searcher, workspaceOwner, assignee, outsider] = await Promise.all([
+  const [searcher, workspaceOwner, assignee, viewer, outsider] = await Promise.all([
     createUser('searcher'),
     createUser('workspace-owner'),
     createUser('assignee'),
+    createUser('viewer'),
     createUser('outsider'),
   ])
   const primaryWorkspaceId = await createWorkspace(searcher, 'Orchid Workspace')
@@ -102,6 +103,14 @@ test('global search scopes access, filters results, and paginates safely', async
       userId: assignee.id,
       email: assignee.email,
       role: 'Member',
+      status: 'active',
+      invitedBy: searcher.id,
+    },
+    {
+      workspaceId: primaryWorkspaceId,
+      userId: viewer.id,
+      email: viewer.email,
+      role: 'Viewer',
       status: 'active',
       invitedBy: searcher.id,
     },
@@ -151,6 +160,14 @@ test('global search scopes access, filters results, and paginates safely', async
     createdBy: searcher.id,
     position: 0,
     priority: 'High',
+  })
+  const viewerCard = await Card.create({
+    title: 'Searchneedle ViewerCard',
+    description: 'Visible only to its Viewer assignee.',
+    listId: primaryList._id,
+    assigneeId: viewer.id,
+    createdBy: searcher.id,
+    position: 8,
   })
   await Card.create({
     title: 'An ordinary card',
@@ -238,6 +255,20 @@ test('global search scopes access, filters results, and paginates safely', async
   const labelSearch = await searcher.agent.get('/api/search?q=Labelneedle')
   assert.equal(labelSearch.status, 200)
   assert.equal(labelSearch.body.results[0].title, 'Label match card')
+
+  const viewerSearch = await viewer.agent.get(
+    `/api/search?q=Searchneedle&workspaceId=${primaryWorkspaceId}`,
+  )
+  assert.equal(viewerSearch.status, 200)
+  assert.deepEqual(
+    viewerSearch.body.results.map((result: { id: string }) => result.id),
+    [viewerCard._id.toString()],
+  )
+  const viewerAssigneeOverride = await viewer.agent.get(
+    `/api/search?q=Filterkey&workspaceId=${primaryWorkspaceId}&assigneeId=${assignee.id}`,
+  )
+  assert.equal(viewerAssigneeOverride.status, 200)
+  assert.deepEqual(viewerAssigneeOverride.body.results, [])
 
   const boardSearch = await searcher.agent.get('/api/search?q=Compass')
   assert.equal(boardSearch.status, 200)

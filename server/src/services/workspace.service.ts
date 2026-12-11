@@ -279,7 +279,7 @@ export async function createWorkspaceInvitation(
     throw error
   }
 
-  const invitationUrl = new URL('/invitations/accept', env.CLIENT_URL)
+  const invitationUrl = new URL('/invitations/accept', env.FRONTEND_URL)
   invitationUrl.hash = `token=${token}`
 
   try {
@@ -331,17 +331,29 @@ async function findValidInvitation(token: string) {
   const invitation = await WorkspaceMember.findOne({
     tokenHash,
     status: 'invited',
-    expiresAt: { $gt: new Date() },
   }).lean()
 
   if (!invitation) {
-    throw new ApiError(404, 'Invitation is invalid or has expired.')
+    throw new ApiError(
+      404,
+      'This invitation is invalid, expired, revoked, or has already been accepted. Ask the workspace owner for a new invitation.',
+    )
+  }
+
+  if (!invitation.expiresAt || invitation.expiresAt <= new Date()) {
+    throw new ApiError(
+      404,
+      'This invitation has expired. Ask the workspace owner for a new invitation.',
+    )
   }
 
   const workspace = await Workspace.findById(invitation.workspaceId).select('name').lean()
 
   if (!workspace) {
-    throw new ApiError(404, 'Invitation is invalid or has expired.')
+    throw new ApiError(
+      404,
+      'This invitation is no longer available. Ask the workspace owner for a new invitation.',
+    )
   }
 
   return { invitation, workspace }
@@ -395,7 +407,10 @@ export async function acceptWorkspaceInvitation(
     ).lean()
 
     if (!membership) {
-      throw new ApiError(409, 'This invitation has already been accepted or expired.')
+      throw new ApiError(
+        409,
+        'This invitation was already accepted or is no longer available. Ask the workspace owner for a new invitation.',
+      )
     }
 
     return {
@@ -422,7 +437,10 @@ export async function rejectWorkspaceInvitation(token: string, authenticatedEmai
   })
 
   if (!result.deletedCount) {
-    throw new ApiError(409, 'This invitation has already been accepted or expired.')
+    throw new ApiError(
+      409,
+      'This invitation was already accepted or is no longer available. Ask the workspace owner for a new invitation.',
+    )
   }
 }
 

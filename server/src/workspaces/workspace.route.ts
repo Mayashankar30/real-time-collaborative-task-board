@@ -33,7 +33,11 @@ export function createWorkspaceRouter(
   router.post('/', requireTrustedOrigin, createWorkspaceController)
 
   router.use('/:workspaceId', loadWorkspaceAccess)
-  router.get('/:workspaceId/activities', listWorkspaceActivitiesController)
+  router.get(
+    '/:workspaceId/activities',
+    requireWorkspacePermission('viewActivity'),
+    listWorkspaceActivitiesController,
+  )
   router.use('/:workspaceId/boards', boardRouter)
   router.get('/:workspaceId', getWorkspaceController)
   router.patch(
