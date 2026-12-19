@@ -4,6 +4,15 @@ SyncBoard is a collaborative task management platform with cookie-based
 authentication, workspace role-based access control, and collaborative boards
 for planning work.
 
+## Technology stack
+
+- Frontend: React, TypeScript, Vite, and React Router
+- Backend: Node.js, Express, TypeScript, and Socket.IO
+- Database: MongoDB with Mongoose (MongoDB Atlas in production)
+- Authentication: JWTs in HTTP-only cookies
+- Offline support: IndexedDB, a service worker, and queued card operations
+- Deployment: Vercel (frontend) and Render (backend)
+
 ## Requirements
 
 - Node.js 22.13 or newer
@@ -26,11 +35,11 @@ The client runs at <http://localhost:5173> and the API at
 
 To open the development client from another device on the same trusted network,
 use the development machine's LAN address (for example,
-`http://192.168.1.10:5173`) instead of `localhost`. Set `FRONTEND_URL` and
-`CORS_ORIGIN` in `server/.env` to that same origin, restart the API, and send a
-new invitation. The Vite development server listens on network interfaces;
+`http://192.168.1.10:5173`) instead of `localhost`. Set `CLIENT_URL` in
+`server/.env` to that same origin, restart the API, and send a new invitation.
+The Vite development server listens on network interfaces;
 allow port 5173 through the host firewall only for a trusted network. Use a
-deployed HTTPS frontend domain for `FRONTEND_URL` when recipients are outside
+deployed HTTPS frontend domain for `CLIENT_URL` when recipients are outside
 the LAN or in production.
 
 The API connects to MongoDB before it starts listening. Set `MONGODB_URI` in
@@ -45,6 +54,96 @@ node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'
 
 Set the generated value as `JWT_SECRET` in `server/.env`. The example value is
 deliberately rejected until replaced.
+
+## Production deployment
+
+The application is a monorepo. Deploy the client and API as separate services;
+the API serves both REST and Socket.IO from the same HTTPS origin. Vercel builds
+the client from the repository root using [`vercel.json`](./vercel.json), and
+rewrites browser routes to the Vite SPA entry point.
+
+### MongoDB Atlas
+
+1. Create a MongoDB Atlas cluster and a dedicated database user with access to
+   the application database. Copy the Node.js driver connection string and
+   replace its database name with `syncboard`; URL-encode special characters in
+   the password.
+2. Allow the Render service's outbound IP addresses in the Atlas network access
+   list (or use an appropriately secured private connection). Do not expose the
+   cluster to all IP addresses as a production shortcut.
+3. Keep `MONGODB_URI` in Render's environment settings only. The server
+   initializes Mongoose indexes at startup; allow the database user to create
+   indexes.
+4. Atlas clusters support replica-set transactions. SyncBoard uses transactions
+   for workspace/member deletion and board/list/card ordering, so a standalone
+   MongoDB deployment is not a supported production database.
+
+### Render backend
+
+Create a **Web Service** for this repository. Leave the service root directory
+at the repository root so npm can install the shared workspace dependencies.
+Configure:
+
+| Setting           | Value                                                   |
+| ----------------- | ------------------------------------------------------- |
+| Build command     | `npm ci && npm run build --workspace @syncboard/server` |
+| Start command     | `npm run start --workspace @syncboard/server`           |
+| Health check path | `/health/database`                                      |
+
+Add these environment variables in Render (do not commit them):
+
+| Variable                              | Value                                                                                      |
+| ------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `NODE_ENV`                            | `production`                                                                               |
+| `CLIENT_URL`                          | Exact public Vercel origin, e.g. `https://your-app.vercel.app` (no path or trailing slash) |
+| `MONGODB_URI`                         | Atlas connection string for the production database                                        |
+| `JWT_SECRET`                          | Unique random value with at least 32 characters                                            |
+| `COOKIE_SAME_SITE`                    | `none` for the separate default Vercel and Render domains                                  |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM` | Optional; configure to enable invitation email                                             |
+| `SMTP_USER`, `SMTP_PASSWORD`          | Optional; set both when SMTP authentication is required                                    |
+
+Render supplies `PORT`; the server binds to `0.0.0.0` and connects to MongoDB
+before accepting traffic. `COOKIE_SAME_SITE=none` is also the production
+default. Cookies are HTTP-only and secure in production. Browsers that block
+third-party cookies may not retain a session across the default Vercel and
+Render domains; using custom frontend and API hostnames under the same site
+(for example, `app.example.com` and `api.example.com`) is the most reliable
+production setup.
+
+### Vercel frontend
+
+Import the same repository into Vercel and use the repository root as the
+project root. The checked-in `vercel.json` runs the client workspace build,
+publishes `client/dist`, and provides SPA fallback rewrites for React Router.
+Add this project environment variable:
+
+| Variable       | Value                                                                                  |
+| -------------- | -------------------------------------------------------------------------------------- |
+| `VITE_API_URL` | Public Render service origin, e.g. `https://your-api.onrender.com` (no trailing slash) |
+
+Set `CLIENT_URL` in Render to the final Vercel production origin exactly. Set
+`VITE_API_URL` for the Vercel **Production** environment and redeploy after
+changing it; Vite embeds it at build time. The value configures both API
+requests and Socket.IO. Credentialed HTTP and WebSocket requests are limited to
+the exact `CLIENT_URL` origin. Serve the frontend over HTTPS for cookies and
+service-worker/offline support.
+
+### Verify the live deployment
+
+After both services are deployed and configured:
+
+1. Open `https://<your-api-host>/health` and
+   `https://<your-api-host>/health/database`; both should report `ok`.
+2. Open the Vercel URL, register and log in, then verify the HTTP-only session
+   cookie is present in browser developer tools.
+3. Open one board in two signed-in browser sessions and verify that card
+   changes arrive without refreshing.
+4. Load the app online once, then verify the application shell and cached board
+   are available offline and queued card changes sync after reconnecting.
+
+These are manual checks; successful builds alone do not confirm a live
+deployment. The public URLs, Atlas cluster, and provider credentials must be
+created/configured in your own accounts.
 
 ## Workspace layout
 
@@ -63,10 +162,10 @@ counters support ordered creation. User records store a bcrypt `passwordHash`
 and internal credential/lockout metadata; the hash and security metadata are
 excluded from normal queries.
 
-`withMongoTransaction` provides a reusable transaction boundary for future
-multi-document operations. MongoDB transactions require a replica set; Atlas
-clusters provide one, while a local standalone server must be configured as a
-single-node replica set before using transactions.
+Multi-document operations use `withMongoTransaction`. MongoDB transactions
+require a replica set; Atlas clusters provide one, while a local standalone
+server must be configured as a single-node replica set before using
+transactions.
 
 ## Authentication
 
@@ -85,13 +184,13 @@ a successful login clears the failure counter. A six-digit PIN has low entropy
 and is less secure than a strong password.
 
 JWTs are kept only in HTTP-only cookies; the frontend never stores tokens in
-browser storage. Cookies use `SameSite=Lax` by default and `Secure` in
-production. For a cross-site frontend/API deployment, configure
-`COOKIE_SAME_SITE=none`, HTTPS, and the exact trusted `CORS_ORIGIN`. Authentication
-mutations also validate the request origin.
+browser storage. Cookies use `SameSite=Lax` in development and are `Secure` in
+production. For separate-site frontend/API deployment, configure
+`COOKIE_SAME_SITE=none`, HTTPS, and the exact trusted `CLIENT_URL`.
+Authentication mutations also validate the request origin.
 
-For production, set `CORS_ORIGIN` and `FRONTEND_URL` to the exact public
-frontend origin. If the frontend and API use separate origins, set
+For production, set `CLIENT_URL` to the exact public frontend origin. If the
+frontend and API use separate origins, set
 `VITE_API_URL` to the API origin when building the client; it configures both
 HTTP API requests and Socket.IO. Leave it unset for a same-origin deployment
 behind a reverse proxy. The API origin must allow credentialed CORS requests and
@@ -358,7 +457,7 @@ Viewers can observe realtime updates but remain read-only.
 
 ### Invitation email configuration
 
-Set `FRONTEND_URL` to the deployed frontend's public HTTPS origin and configure
+Set `CLIENT_URL` to the deployed frontend's public HTTPS origin and configure
 `SMTP_HOST`, `SMTP_PORT`, and `SMTP_FROM` in `server/.env`. If the SMTP server
 requires authentication, set both `SMTP_USER` and `SMTP_PASSWORD`; credentials
 must not be committed. Without an SMTP host, invitation requests fail with
@@ -388,12 +487,12 @@ clean up their own fixtures.
 
 ### MongoDB Atlas
 
-1. Create a cluster in MongoDB Atlas and create a database user.
-2. Add your development IP address to the Atlas IP access list.
-3. Use **Connect → Drivers** to copy the Node.js connection string.
-4. Put the string in `server/.env` as `MONGODB_URI`, replacing the database
-   name with `syncboard`. URL-encode special characters in the password.
-5. Keep the URI private and out of source control.
+For local development, create a cluster or use a local replica set, add your
+development IP address to the Atlas IP access list, and put the driver
+connection string in `server/.env` as `MONGODB_URI`. Replace the database name
+with `syncboard` and URL-encode special characters in the password. For
+production, follow the Atlas and Render setup in
+[Production deployment](#production-deployment).
 
 ## Useful commands
 

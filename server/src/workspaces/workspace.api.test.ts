@@ -133,7 +133,7 @@ test('workspace APIs scope access and enforce Owner, Admin, Member, and Viewer p
       const emailMessage = invitationEmails[invitationEmails.length - 1]
       assert.ok(emailMessage)
       const invitationUrl = new URL(emailMessage.invitationUrl)
-      assert.equal(invitationUrl.origin, env.FRONTEND_URL)
+      assert.equal(invitationUrl.origin, env.CLIENT_URL)
       assert.equal(invitationUrl.pathname, '/invitations/accept')
       assert.ok(invitationUrl.hash.startsWith('#token='))
       assert.equal('tokenHash' in adminInvite.body.invitation, false)
