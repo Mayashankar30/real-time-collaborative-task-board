@@ -5,8 +5,7 @@ const envSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
     PORT: z.coerce.number().int().positive().default(3001),
-    CORS_ORIGIN: z.string().url().default('http://localhost:5173'),
-    FRONTEND_URL: z.string().url(),
+    CLIENT_URL: z.string().url().optional(),
     MONGODB_URI: z
       .string()
       .refine(
@@ -19,7 +18,7 @@ const envSchema = z
       .refine((secret) => !secret.toLowerCase().includes('change-this'), {
         message: 'JWT_SECRET must be replaced with a unique random value.',
       }),
-    COOKIE_SAME_SITE: z.enum(['lax', 'strict', 'none']).default('lax'),
+    COOKIE_SAME_SITE: z.enum(['lax', 'strict', 'none']).optional(),
     SMTP_HOST: z.string().trim().min(1).optional(),
     SMTP_PORT: z.coerce.number().int().positive().default(587),
     SMTP_USER: z.string().trim().min(1).optional(),
@@ -34,6 +33,15 @@ const envSchema = z
     message: 'SMTP_HOST is required when SMTP authentication is configured.',
     path: ['SMTP_HOST'],
   })
+  .refine((value) => value.NODE_ENV !== 'production' || Boolean(value.CLIENT_URL), {
+    message: 'CLIENT_URL is required in production.',
+    path: ['CLIENT_URL'],
+  })
+  .transform((value) => ({
+    ...value,
+    CLIENT_URL: value.CLIENT_URL ?? 'http://localhost:5173',
+    COOKIE_SAME_SITE: value.COOKIE_SAME_SITE ?? (value.NODE_ENV === 'production' ? 'none' : 'lax'),
+  }))
 
 const parsedEnv = envSchema.safeParse(process.env)
 

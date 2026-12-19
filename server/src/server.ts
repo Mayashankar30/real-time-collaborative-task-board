@@ -42,9 +42,9 @@ async function startServer() {
 
   const server = createServer(app)
   const io = attachSocketServer(server)
-  server.listen(env.PORT, "0.0.0.0", () => {
-  console.info(`SyncBoard API listening on http://0.0.0.0:${env.PORT}`)
-})
+  server.listen(env.PORT, '0.0.0.0', () => {
+    console.info(`SyncBoard API listening on http://0.0.0.0:${env.PORT}`)
+  })
 
   server.on('error', (error: unknown) => {
     logServerError('Failed to start SyncBoard API', error)

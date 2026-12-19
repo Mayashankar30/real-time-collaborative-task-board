@@ -8,7 +8,7 @@ export function isAllowedOrigin(origin: string | undefined): boolean {
   }
 
   return (
-    origin === env.CORS_ORIGIN ||
+    origin === env.CLIENT_URL ||
     (env.NODE_ENV === 'development' && localDevelopmentOrigin.test(origin))
   )
 }

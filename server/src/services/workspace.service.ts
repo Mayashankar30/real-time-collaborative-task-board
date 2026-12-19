@@ -279,7 +279,7 @@ export async function createWorkspaceInvitation(
     throw error
   }
 
-  const invitationUrl = new URL('/invitations/accept', env.FRONTEND_URL)
+  const invitationUrl = new URL('/invitations/accept', env.CLIENT_URL)
   invitationUrl.hash = `token=${token}`
 
   try {
