@@ -1,5 +1,5 @@
 # live link 
-https://syncboard-client-ma0h.onrender.com/login
+https://syncboard-client-ma0h.onrender.com
 # SyncBoard
 
 SyncBoard is a collaborative task management platform with cookie-based
