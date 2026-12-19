@@ -37,6 +37,16 @@ const envSchema = z
     message: 'CLIENT_URL is required in production.',
     path: ['CLIENT_URL'],
   })
+  .refine(
+    (value) =>
+      value.NODE_ENV !== 'production' ||
+      value.COOKIE_SAME_SITE === undefined ||
+      value.COOKIE_SAME_SITE === 'none',
+    {
+      message: 'COOKIE_SAME_SITE must be none in production.',
+      path: ['COOKIE_SAME_SITE'],
+    },
+  )
   .transform((value) => ({
     ...value,
     CLIENT_URL: value.CLIENT_URL ?? 'http://localhost:5173',

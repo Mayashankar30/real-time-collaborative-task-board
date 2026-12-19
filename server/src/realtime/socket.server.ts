@@ -11,7 +11,7 @@ import type {
 } from '@syncboard/shared'
 import { AUTH_COOKIE_NAME } from '../auth/auth.constants.js'
 import { verifyAuthToken } from '../auth/auth.token.js'
-import { isAllowedOrigin } from '../config/cors.js'
+import { corsAllowedHeaders, corsMethods, isAllowedOrigin } from '../config/cors.js'
 import { Board } from '../models/board.model.js'
 import { getAuthenticatedUser } from '../services/auth.service.js'
 import { getWorkspaceAccessForUser } from '../services/workspace-access.service.js'
@@ -173,6 +173,8 @@ export function attachSocketServer(httpServer: HttpServer): SyncBoardIo {
     cors: {
       origin: (origin, callback) => callback(null, isAllowedOrigin(origin)),
       credentials: true,
+      methods: corsMethods,
+      allowedHeaders: corsAllowedHeaders,
     },
     allowRequest: (request, callback) => {
       const origin = request.headers.origin
